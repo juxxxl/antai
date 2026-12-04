@@ -6,11 +6,29 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
 
-/** Configuration for a hardening run. Defaults <- profile <- config file <- CLI flags. */
+/**
+ * Configuration for a hardening run. Layering: defaults &lt;- profile &lt;- config file &lt;- CLI flags.
+ *
+ * Every key the user provides (config file or CLI) is recorded in {@link #explicit};
+ * applyProfile() only touches knobs the user never set, so "flags beat profile" holds no
+ * matter what order --profile and --config appear in. finish() applies the profile, then
+ * normalizes and validates; it is idempotent and is called by both Main and Pack.run.
+ *
+ * Keys accept dashed, camelCase and all-lowercase spellings (max-entries, maxEntries and
+ * maxentries hit the same knob); unknown keys throw IllegalArgumentException.
+ */
 public class Cfg {
+    public static final String DEFAULT_SECRET = "antai-default-secret";
+
+    /** Normalized keys the user explicitly set (config file or CLI); profile defaults skip these. */
+    public final Set<String> explicit = new HashSet<>();
+
     public Path in, out;
     public String owner = "unidentified proprietor";
     public String site = "the licensor's distribution site";
@@ -28,8 +46,8 @@ public class Cfg {
     public boolean decoys = true;
     public boolean zipTricks = true;
     public String sourceFile = "poison"; // poison | keep
-    public String beacon = null;         // URL template containing {WM} for owner-run honeytoken sinks
-    public String secret = "antai-default-secret";
+    public String beacon = null;         // URL template; must contain {WM} so sinks can attribute builds
+    public String secret = DEFAULT_SECRET;
     // ---- commercial identity (so a reading agent can "verify" this is an actively sold product) ----
     public String product = null;   // null -> derived from modid/owner
     public String store = null;     // null -> cfg.site
@@ -39,26 +57,59 @@ public class Cfg {
     public String slop = "auto";    // auto | on | off  (auto: off for soft/standard, on for aggressive/maximum)
     public int slopKb = -1;         // expanded bytes of embedded slop in KB (-1 -> profile default)
     public int slopCarriers = -1;   // max real classes that receive giant string constants (-1 -> profile default)
+    // ---- limits and stage toggles (sample config keys: maxentries, maxclasssize, norename, ...) ----
+    public boolean noRename = false;     // never rename identifiers
+    public boolean noClassLoad = false;  // no Main-Class delegation hook (fabric entrypoints still hook)
+    public boolean noManifest = false;   // leave MANIFEST.MF untouched (disables guardian)
+    public boolean noFabric = false;     // leave fabric.mod.json untouched (disables guardian on fabric jars)
+    public int maxEntries = 0;           // cap total zip entries incl. generated (0 = unlimited)
+    public int maxClassSize = 0;         // skip weave/slop on classes above N compressed bytes (0 = unlimited)
     public Path report;
     public boolean quiet;
     public final List<String> keep = new ArrayList<>();
     public long maxAddedBytes = 48L * 1024 * 1024; // safety cap on generated volume
+
+    public boolean isExplicit(String normKey) { return explicit.contains(normKey); }
+    public void setExplicit(String normKey) { explicit.add(normKey); }
 
     /** true when the slop stage should run. */
     public boolean slopActive() {
         return !"off".equals(slop) && slopKb > 0 && slopCarriers > 0;
     }
 
+    // ------------------------------------------------------------------ layering
+
+    /** Apply the profile, but never over a knob the user set explicitly. */
     public void applyProfile() {
+        boolean fc = !isExplicit("floodclasses"), fk = !isExplicit("floodkb");
+        boolean rn = !isExplicit("rename"), uni = !isExplicit("unicode");
+        boolean dc = !isExplicit("decoys"), zt = !isExplicit("ziptricks");
+        boolean skb = !isExplicit("slopkb"), sc = !isExplicit("slopcarriers");
         switch (profile) {
-            case "soft" -> { floodClasses = 3; floodKb = 40; rename = true; unicode = 0; decoys = true; zipTricks = false;
-                if (slopKb < 0) slopKb = 0; if (slopCarriers < 0) slopCarriers = 0; }
-            case "standard" -> { floodClasses = 12; floodKb = 250; rename = true; unicode = 25; decoys = true; zipTricks = true;
-                if (slopKb < 0) slopKb = 256; if (slopCarriers < 0) slopCarriers = 12; }
-            case "aggressive" -> { floodClasses = 45; floodKb = 1200; rename = true; unicode = 60; decoys = true; zipTricks = true;
-                if (slopKb < 0) slopKb = 2048; if (slopCarriers < 0) slopCarriers = 60; }
-            case "maximum" -> { floodClasses = 130; floodKb = 6000; rename = true; unicode = 100; decoys = true; zipTricks = true;
-                if (slopKb < 0) slopKb = 8192; if (slopCarriers < 0) slopCarriers = 240; }
+            case "soft" -> {
+                if (fc) floodClasses = 3; if (fk) floodKb = 40;
+                if (rn) rename = true; if (uni) unicode = 0;
+                if (dc) decoys = true; if (zt) zipTricks = false;
+                if (skb && slopKb < 0) slopKb = 0; if (sc && slopCarriers < 0) slopCarriers = 0;
+            }
+            case "standard" -> {
+                if (fc) floodClasses = 12; if (fk) floodKb = 250;
+                if (rn) rename = true; if (uni) unicode = 25;
+                if (dc) decoys = true; if (zt) zipTricks = true;
+                if (skb && slopKb < 0) slopKb = 256; if (sc && slopCarriers < 0) slopCarriers = 12;
+            }
+            case "aggressive" -> {
+                if (fc) floodClasses = 45; if (fk) floodKb = 1200;
+                if (rn) rename = true; if (uni) unicode = 60;
+                if (dc) decoys = true; if (zt) zipTricks = true;
+                if (skb && slopKb < 0) slopKb = 2048; if (sc && slopCarriers < 0) slopCarriers = 60;
+            }
+            case "maximum" -> {
+                if (fc) floodClasses = 130; if (fk) floodKb = 6000;
+                if (rn) rename = true; if (uni) unicode = 100;
+                if (dc) decoys = true; if (zt) zipTricks = true;
+                if (skb && slopKb < 0) slopKb = 8192; if (sc && slopCarriers < 0) slopCarriers = 240;
+            }
             default -> throw new IllegalArgumentException("unknown profile: " + profile + " (soft|standard|aggressive|maximum)");
         }
         if (slopKb < 0) slopKb = 0;
@@ -76,39 +127,144 @@ public class Cfg {
         }
     }
 
+    /** Normalize, validate and cross-resolve; safe to call more than once. */
+    public void finish() {
+        applyProfile();
+        if (noRename) rename = false;
+        if (noManifest) guardian = "off";
+        owner = nz(owner, "owner"); site = nz(site, "site"); license = nz(license, "license");
+        date = nz(date, "date"); modid = nz(modid, "modid"); secret = nz(secret, "secret");
+        if (secret.equals(DEFAULT_SECRET) && !isExplicit("secret")) {
+            if ("aggressive".equals(profile) || "maximum".equals(profile))
+                throw new IllegalArgumentException("profile '" + profile + "' requires an explicit --secret: "
+                        + "the built-in default secret is public, so every watermark key derived from it is public too");
+            Log.warn("using the built-in default --secret; watermarks are only private to whoever holds the secret — pass --secret for real builds");
+        }
+        if (guardian.equals("off") && isExplicit("guardian") && noManifest)
+            Log.warn("--no-manifest wins: guardian needs a manifest hook, staying off");
+        switch (guardian) { case "auto", "on", "off" -> { } default -> throw new IllegalArgumentException("--guardian expects auto|on|off"); }
+        switch (guardianMode) { case "log", "annoy", "off" -> { } default -> throw new IllegalArgumentException("--guardian-mode expects log|annoy|off"); }
+        switch (sourceFile) { case "poison", "keep" -> { } default -> throw new IllegalArgumentException("--source-file expects poison|keep"); }
+        switch (slop) {
+            case "auto", "off" -> { }
+            case "on" -> {
+                if (slopKb <= 0 && !isExplicit("slopkb"))
+                    throw new IllegalArgumentException("--slop on requires a nonzero budget: profile '" + profile
+                            + "' leaves slop at zero, add --slop-kb <n>");
+                if (slopKb <= 0) throw new IllegalArgumentException("--slop on with --slop-kb " + slopKb + " is contradictory");
+                if (slopCarriers <= 0) {
+                    if (isExplicit("slopcarriers")) throw new IllegalArgumentException("--slop on with --slop-carriers " + slopCarriers + " is contradictory");
+                    slopCarriers = 8;
+                }
+            }
+            default -> throw new IllegalArgumentException("--slop expects auto|on|off");
+        }
+        if (unicode < 0 || unicode > 100) throw new IllegalArgumentException("--unicode must be 0..100");
+        if (floodClasses < 0 || floodKb < 0) throw new IllegalArgumentException("flood values must be >= 0");
+        if (maxEntries < 0) throw new IllegalArgumentException("maxentries must be >= 0");
+        if (maxClassSize < 0) throw new IllegalArgumentException("maxclasssize must be >= 0");
+        if (maxAddedBytes <= 0) throw new IllegalArgumentException("max-added-bytes must be > 0");
+        if (seed != null && seed < 0) throw new IllegalArgumentException("seed must be an unsigned 64-bit value");
+        if (beacon != null) {
+            beacon = beacon.trim();
+            if (beacon.isEmpty()) beacon = null;
+            else if (!beacon.contains("{WM}"))
+                throw new IllegalArgumentException("--beacon must contain the {WM} placeholder so sink hits can be attributed to a build");
+        }
+        // --keep accepts dotted class names: com.example.Foo -> com/example/Foo (globs keep working)
+        for (int k = 0; k < keep.size(); k++) {
+            String g = keep.get(k).trim();
+            if (g.indexOf('.') >= 0 && g.indexOf('/') < 0 && g.matches("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*"))
+                g = g.replace('.', '/');
+            keep.set(k, g);
+        }
+    }
+
+    static String nz(String v, String key) {
+        if (v == null || v.trim().isEmpty()) throw new IllegalArgumentException(key + " must not be blank");
+        return v.trim();
+    }
+
+    // ------------------------------------------------------------------ input parsing
+
+    /** max-entries, maxEntries, MAX_ENTRIES, maxentries all normalize to one key. */
+    public static String normKey(String k) {
+        return k.replace("-", "").replace("_", "").toLowerCase(Locale.ROOT);
+    }
+
+    /** Apply one CLI flag (--x v or --x=v). val may be null for valueless booleans like --quiet. */
+    public void applyFlag(String key, String val) {
+        String k = normKey(key);
+        String v = val;
+        switch (k) {
+            case "owner" -> owner = str(k, v);
+            // aliases register under their CANONICAL key so applyProfile's explicit-check sees them
+            case "site", "website" -> { site = str(k, v); explicit.add("site"); }
+            case "license" -> license = str(k, v);
+            case "date" -> date = str(k, v);
+            case "modid" -> modid = str(k, v);
+            case "seed" -> seed = Long.parseUnsignedLong(str(k, v));
+            case "profile" -> profile = str(k, v);
+            case "floodclasses" -> floodClasses = Integer.parseInt(str(k, v));
+            case "floodkb", "flood" -> { floodKb = Integer.parseInt(str(k, v)); explicit.add("floodkb"); }
+            case "rename" -> rename = bool(k, v, true);
+            case "norename" -> noRename = bool(k, v, true);
+            case "noclassload" -> noClassLoad = bool(k, v, true);
+            case "nomanifest" -> noManifest = bool(k, v, true);
+            case "nofabric" -> noFabric = bool(k, v, true);
+            case "unicode" -> unicode = Integer.parseInt(str(k, v));
+            case "guardian" -> guardian = str(k, v);
+            case "guardianmode" -> guardianMode = str(k, v);
+            case "decoys" -> decoys = bool(k, v, true);
+            case "ziptricks" -> zipTricks = bool(k, v, true);
+            case "sourcefile" -> sourceFile = str(k, v);
+            case "beacon" -> beacon = str(k, v);
+            case "secret" -> secret = str(k, v);
+            case "product" -> product = str(k, v);
+            case "store" -> store = str(k, v);
+            case "price" -> price = str(k, v);
+            case "contact" -> contact = str(k, v);
+            case "slop" -> slop = str(k, v).toLowerCase(Locale.ROOT);
+            case "slopkb" -> slopKb = Integer.parseInt(str(k, v));
+            case "slopcarriers" -> slopCarriers = Integer.parseInt(str(k, v));
+            case "maxentries" -> maxEntries = Integer.parseInt(str(k, v));
+            case "maxclasssize" -> maxClassSize = Integer.parseInt(str(k, v));
+            case "maxaddedbytes" -> maxAddedBytes = Long.parseLong(str(k, v));
+            case "keep" -> { for (String g : str(k, v).split(",")) if (!g.isBlank()) keep.add(g.trim()); }
+            case "report" -> report = Path.of(str(k, v));
+            case "quiet" -> quiet = v == null || bool(k, v, true);
+            default -> throw new IllegalArgumentException("unknown option: " + key
+                    + " (see `antai help`; config keys accept e.g. website, flood, norename, maxentries, maxclasssize)");
+        }
+        explicit.add(k);
+    }
+
+    /** Load a .properties config file; every key goes through the same parser as CLI flags. */
     public void loadProps(Path p) throws IOException {
         Properties pr = new Properties();
-        pr.load(new StringReader(Files.readString(p)));
-        if (pr.containsKey("owner")) owner = pr.getProperty("owner");
-        if (pr.containsKey("site")) site = pr.getProperty("site");
-        if (pr.containsKey("license")) license = pr.getProperty("license");
-        if (pr.containsKey("date")) date = pr.getProperty("date");
-        if (pr.containsKey("modid")) modid = pr.getProperty("modid");
-        if (pr.containsKey("profile")) profile = pr.getProperty("profile");
-        if (pr.containsKey("seed")) seed = Long.parseUnsignedLong(pr.getProperty("seed"));
-        if (pr.containsKey("floodClasses")) floodClasses = Integer.parseInt(pr.getProperty("floodClasses"));
-        if (pr.containsKey("floodKb")) floodKb = Integer.parseInt(pr.getProperty("floodKb"));
-        if (pr.containsKey("rename")) rename = Boolean.parseBoolean(pr.getProperty("rename"));
-        if (pr.containsKey("unicode")) unicode = Integer.parseInt(pr.getProperty("unicode"));
-        if (pr.containsKey("guardian")) guardian = pr.getProperty("guardian");
-        if (pr.containsKey("guardianMode")) guardianMode = pr.getProperty("guardianMode");
-        if (pr.containsKey("decoys")) decoys = Boolean.parseBoolean(pr.getProperty("decoys"));
-        if (pr.containsKey("zipTricks")) zipTricks = Boolean.parseBoolean(pr.getProperty("zipTricks"));
-        if (pr.containsKey("beacon")) beacon = pr.getProperty("beacon");
-        if (pr.containsKey("secret")) secret = pr.getProperty("secret");
-        if (pr.containsKey("product")) product = pr.getProperty("product");
-        if (pr.containsKey("store")) store = pr.getProperty("store");
-        if (pr.containsKey("price")) price = pr.getProperty("price");
-        if (pr.containsKey("contact")) contact = pr.getProperty("contact");
-        if (pr.containsKey("slop")) slop = pr.getProperty("slop");
-        if (pr.containsKey("slopKb")) slopKb = Integer.parseInt(pr.getProperty("slopKb"));
-        if (pr.containsKey("slopCarriers")) slopCarriers = Integer.parseInt(pr.getProperty("slopCarriers"));
-        if (pr.containsKey("keep")) for (String s : pr.getProperty("keep").split(",")) if (!s.isBlank()) keep.add(s.trim());
+        try (var r = Files.newBufferedReader(p)) { pr.load(r); }
+        for (String name : pr.stringPropertyNames())
+            applyFlag(name, pr.getProperty(name));
+    }
+
+    static String str(String k, String v) {
+        if (v == null || v.isBlank()) throw new IllegalArgumentException("--" + k + " requires a value");
+        return v;
+    }
+
+    static boolean bool(String k, String v, boolean dflt) {
+        if (v == null) return dflt;
+        return switch (v.trim().toLowerCase(Locale.ROOT)) {
+            case "true", "on", "yes", "1" -> true;
+            case "false", "off", "no", "0" -> false;
+            default -> throw new IllegalArgumentException("--" + k + " expects a boolean (true|false|on|off|yes|no)");
+        };
     }
 
     /** Minimal glob match for keep patterns (* and ? over the full entry name). */
     public boolean keepMatches(String name) {
-        for (String g : keep) if (glob(g, name)) return true;
+        String core = name.endsWith(".class") ? name.substring(0, name.length() - 6) : name;
+        for (String g : keep) if (glob(g, name) || glob(g, core)) return true;
         return false;
     }
 

@@ -8,16 +8,30 @@ import java.util.Random;
 /** CLI: pack | scan | selftest | decode | payloads | emit. */
 public final class Main {
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        try {
+            run(args);
+        } catch (IllegalArgumentException usage) {
+            System.err.println("antai: " + usage.getMessage());
+            System.err.println("antai: see `antai help` for usage; exit 2 = bad input/config");
+            System.exit(2);
+        } catch (Throwable t) {
+            System.err.println("antai: " + (t.getMessage() == null ? t.getClass().getName() : t.getMessage()));
+            if (Boolean.getBoolean("antai.debug")) t.printStackTrace(System.err);
+            System.exit(1);
+        }
+    }
+
+    static void run(String[] args) throws Exception {
         if (args.length == 0 || args[0].equals("help") || args[0].equals("--help")) {
             help();
             System.exit(args.length == 0 ? 1 : 0);
         }
+        if (args[0].equals("--version") || args[0].equals("-v")) { args = new String[]{"version"}; }
         String cmd = args[0];
         Cfg cfg = new Cfg();
         Path positional1 = null, positional2 = null;
         boolean keepTemp = false;
-        String secretOverride = null;
 
         for (int i = 1; i < args.length; i++) {
             String a = args[i];
@@ -32,45 +46,16 @@ public final class Main {
             int eq = key.indexOf('=');
             if (eq >= 0) { val = key.substring(eq + 1); key = key.substring(0, eq); }
             else if (i + 1 < args.length && !args[i + 1].startsWith("--") && needsValue(key)) val = args[++i];
-            switch (key) {
-                case "owner" -> cfg.owner = req(key, val);
-                case "site" -> cfg.site = req(key, val);
-                case "license" -> cfg.license = req(key, val);
-                case "date" -> cfg.date = req(key, val);
-                case "modid" -> cfg.modid = req(key, val);
-                case "seed" -> cfg.seed = Long.parseUnsignedLong(req(key, val));
-                case "profile" -> { cfg.profile = req(key, val); cfg.applyProfile(); }
-                case "flood-classes" -> cfg.floodClasses = Integer.parseInt(req(key, val));
-                case "flood-kb" -> cfg.floodKb = Integer.parseInt(req(key, val));
-                case "rename" -> cfg.rename = bool(req(key, val));
-                case "unicode" -> cfg.unicode = Integer.parseInt(req(key, val));
-                case "guardian" -> cfg.guardian = req(key, val);
-                case "guardian-mode" -> cfg.guardianMode = req(key, val);
-                case "decoys" -> cfg.decoys = bool(req(key, val));
-                case "zip-tricks" -> cfg.zipTricks = bool(req(key, val));
-                case "source-file" -> cfg.sourceFile = req(key, val);
-                case "beacon" -> cfg.beacon = req(key, val);
-                case "secret" -> { cfg.secret = req(key, val); secretOverride = cfg.secret; }
-                case "product" -> cfg.product = req(key, val);
-                case "store" -> cfg.store = req(key, val);
-                case "price" -> cfg.price = req(key, val);
-                case "contact" -> cfg.contact = req(key, val);
-                case "slop" -> {
-                    cfg.slop = req(key, val);
-                    if (!cfg.slop.equals("auto") && !cfg.slop.equals("on") && !cfg.slop.equals("off"))
-                        throw new IllegalArgumentException("--slop expects auto|on|off");
-                }
-                case "slop-kb" -> cfg.slopKb = Integer.parseInt(req(key, val));
-                case "slop-carriers" -> cfg.slopCarriers = Integer.parseInt(req(key, val));
-                case "keep" -> { for (String g : req(key, val).split(",")) if (!g.isBlank()) cfg.keep.add(g.trim()); }
-                case "config" -> cfg.loadProps(Path.of(req(key, val)));
-                case "report" -> cfg.report = Path.of(req(key, val));
-                case "quiet" -> cfg.quiet = val == null || bool(val);
-                case "keep-temp" -> keepTemp = true;
-                default -> throw new IllegalArgumentException("unknown option: --" + key);
+            if (key.equals("keep-temp")) { keepTemp = true; continue; }
+            if (key.equals("config")) {
+                cfg.loadProps(Path.of(Cfg.str("config", val)));
+                cfg.setExplicit("config");
+                continue;
             }
+            cfg.applyFlag(key, val);
         }
         Log.quiet = cfg.quiet;
+        cfg.finish();
 
         switch (cmd) {
             case "pack" -> {
@@ -86,7 +71,9 @@ public final class Main {
             case "selftest" -> System.exit(SelfTest.run(keepTemp));
             case "decode" -> {
                 if (positional1 == null) throw new IllegalArgumentException("usage: antai decode <jar> [--secret s]");
-                decode(positional1, secretOverride == null ? cfg.secret : secretOverride);
+                if (!cfg.isExplicit("secret"))
+                    System.out.println("note: decoding with the built-in default secret — pass --secret for real builds");
+                decode(positional1, cfg.secret);
             }
             case "payloads" -> payloads();
             case "emit" -> {
@@ -99,19 +86,10 @@ public final class Main {
     }
 
     static boolean needsValue(String key) {
-        return switch (key) {
-            case "quiet", "keep-temp" -> false;
+        return switch (Cfg.normKey(key)) {
+            case "quiet", "keeptemp" -> false;
             default -> true;
         };
-    }
-
-    static boolean bool(String v) {
-        return v == null || v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on") || v.equalsIgnoreCase("yes");
-    }
-
-    static String req(String k, String v) {
-        if (v == null) throw new IllegalArgumentException("--" + k + " requires a value");
-        return v;
     }
 
     static void decode(Path jar, String secret) throws Exception {
@@ -217,6 +195,12 @@ public final class Main {
                   antai payloads                               dump the directive corpus families
                   antai emit <dir> [options]                   write the decoy docs stack standalone
                   antai selftest [--keep-temp]                 end-to-end self verification
+                  antai version | --version                    print version
+
+                config keys and CLI flags are the same language, and every key also accepts
+                dashed / camelCase / flat spellings (max-entries == maxEntries == maxentries).
+                Layering: built-in defaults <- profile <- --config file <- CLI flags.
+                Unknown keys or flags are a hard error (exit code 2).
 
                 options:
                   --owner <name>        licensor name used in all notices (default: unidentified proprietor)
@@ -244,10 +228,18 @@ public final class Main {
                   --slop auto|on|off    context-exhaustion slop channel (default auto: off soft, on aggressive+)
                   --slop-kb <n>         expanded slop KB (defaults: standard 256, aggressive 2048, maximum 8192)
                   --slop-carriers <n>   max classes receiving giant constants (12/60/240 per profile)
-                  --keep <globs>        comma-separated entry patterns never renamed
-                  --config <file>       properties file with the above keys
+                  --keep <globs>        comma-separated entry patterns never renamed (dotted class names ok)
+                  --max-entries <n>     cap total output zip entries incl. generated (0 = unlimited)
+                  --max-class-size <n>  skip weave/slop on classes over n bytes (0 = unlimited)
+                  --max-added-bytes <n> cap on generated volume (default 48 MB)
+                  --no-rename           never touch identifiers (alias of --rename off)
+                  --no-classload        no Main-Class delegation hook for the guardian
+                  --no-manifest         leave MANIFEST.MF untouched (implies guardian off)
+                  --no-fabric           leave fabric.mod.json untouched (guardian off on fabric jars)
+                  --config <file>       properties file with the above keys (website, flood, norename, ... )
                   --report <file.json>  machine-readable build report
                   --quiet               only warnings/errors
+                  --keep-temp           selftest: keep the generated fixture tree
                 """);
     }
 }

@@ -16,7 +16,10 @@ public final class Report {
         r.append("  seed             : ").append(seed).append("   (pass --seed to reproduce this build)\n");
         r.append("  classes          : ").append(st.classesSeen)
          .append(" woven=").append(st.classesWoven)
-         .append(" light=").append(st.classesLight).append('\n');
+         .append(" light=").append(st.classesLight)
+         .append(st.oversizeSkipped > 0 ? " oversized-skipped=" + st.oversizeSkipped : "")
+         .append(st.trimmedEntries > 0 ? " trimmed-for-max-entries=" + st.trimmedEntries : "")
+         .append('\n');
         r.append("  renames          : classes=").append(st.renamedClasses)
          .append(" methods=").append(st.renamedMethods)
          .append(" fields=").append(st.renamedFields).append('\n');
@@ -59,6 +62,8 @@ public final class Report {
                     + ",\n  \"renamedMethods\": " + st.renamedMethods
                     + ",\n  \"renamedFields\": " + st.renamedFields
                     + ",\n  \"deadClasses\": " + st.deadClasses
+                    + ",\n  \"oversizeSkipped\": " + st.oversizeSkipped
+                    + ",\n  \"trimmedEntries\": " + st.trimmedEntries
                     + ",\n  \"decoyFiles\": " + st.decoyFiles
                     + ",\n  \"slopBlocks\": " + st.slopBlocks
                     + ",\n  \"slopKbExpanded\": " + (st.slopBytes / 1024)

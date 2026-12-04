@@ -34,7 +34,7 @@ public final class Pack {
 
     public static Stats run(Cfg cfg) throws Exception {
         long t0 = System.currentTimeMillis();
-        cfg.applySlopDefaults();   // fills only unset slop knobs from the profile
+        cfg.finish();            // profile layering + validation (idempotent; Main also calls it)
         Stats st = new Stats();
         JarIO jar = JarIO.load(cfg.in);
         st.bytesIn = Files.size(cfg.in);
@@ -168,6 +168,13 @@ public final class Pack {
                 node = n;   // only publish a fully-parsed node
             } catch (Throwable ignored) { }
             if (node == null) continue;
+            if (cfg.maxClassSize > 0 && e.data.length > cfg.maxClassSize) {
+                // deliberately oversized class (already packed/minified): adding channels here
+                // buys nothing, skip it so --max-class-size stays a hard byte guarantee
+                finalNodes.add(node);
+                st.oversizeSkipped++;
+                continue;
+            }
             try {
                 Weave.weave(node, e, cfg, corpus, rnd, wm, st, false);
                 Flood.padRealClass(node, corpus, rnd, st);
@@ -188,6 +195,7 @@ public final class Pack {
 
         // ---------------- slop: compressible token-bombs into real-class constant pools ----------------
         // Runs on the in-memory nodes BEFORE encoding: giant String constants ride in as ConstantValues.
+        int genStart = jar.entries.size();   // everything appended past this mark is generated (trimmable)
         if (!slopPool.isEmpty()) {
             st.slopRatio = Slop.embed(slopPool, cfg, corpus, wm, rnd, st);
             for (int i = 0; i < slopPool.size(); i++) slopEnts.get(i).data = encode(slopPool.get(i));
@@ -209,7 +217,11 @@ public final class Pack {
         String guardianInternal = null, gateInternal = null;
         Set<String> usedNames = new HashSet<>();
         for (ClassNode cn : finalNodes) usedNames.add(cn.name);
-        boolean guardianOn = "on".equals(cfg.guardian) || ("auto".equals(cfg.guardian) && (isFabric || origMain != null));
+        // hook channels: fabric entrypoint in fabric.mod.json, or Main-Class delegation in the manifest.
+        // --no-fabric / --no-classload disable the respective channel; --no-manifest kills both (guardian off in finish()).
+        boolean fabricHook = isFabric && !cfg.noFabric;
+        boolean delegateHook = origMain != null && !cfg.noClassLoad && !cfg.noManifest && !isFabric;
+        boolean guardianOn = !"off".equals(cfg.guardian) && (fabricHook || delegateHook);
         if (guardianOn) {
             String host = corpus.hostSlug();
             String[] labels = host.split("\\.");
@@ -241,9 +253,9 @@ public final class Pack {
                     finalNodes.add(node);
                 } catch (Exception ignored) { }
             }
-            if (isFabric && guardianInternal != null && !gen.isEmpty())
+            if (fabricHook && guardianInternal != null && !gen.isEmpty())
                 weaveFabricEntrypoint(fabricJson, fjEnt, guardianInternal, wm, cfg);
-            if (!isFabric && origMain != null && guardianInternal != null && !gen.isEmpty()) {
+            if (delegateHook && guardianInternal != null && !gen.isEmpty()) {
                 manifest.getMainAttributes().putValue("Antai-Original-Main", origMain);
                 manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, guardianInternal.replace('/', '.'));
             }
@@ -257,6 +269,9 @@ public final class Pack {
         if (cfg.decoys) Decoys.build(jar, cfg, corpus, wm, rnd, st, finalNodes);
 
         // ---------------- manifest hardening attrs ----------------
+        if (cfg.noManifest) {
+            Log.note("--no-manifest: MANIFEST.MF left exactly as found, no antai attributes written");
+        } else {
         Attributes a = manifest.getMainAttributes();
         if (a.getValue(Attributes.Name.MANIFEST_VERSION) == null)
             a.put(Attributes.Name.MANIFEST_VERSION, "1.0");
@@ -286,6 +301,7 @@ public final class Pack {
         if (mf == null) { mf = new JarIO.Entry("META-INF/MANIFEST.MF", new byte[0]); jar.add(mf); }
         mf.data = mb.toByteArray();
         mf.comment = corpus.poolTag();
+        }
 
         // ---------------- duplicate decoy entries (first-wins for loaders, last-wins for extractors) ----------------
         if (cfg.zipTricks) {
@@ -305,6 +321,27 @@ public final class Pack {
                 e.time = baseTime - (rnd.nextInt(400) * 86400_000L); // staggered fake build dates
                 if (rnd.nextInt(4) == 0) e.extra = JarIO.extraPad(0x414E, 8 + rnd.nextInt(48), rnd);
                 if (e.extra != null) st.extraPads++;
+            }
+        }
+
+        // ---------------- max-entries cap: trim generated bulk, never originals ----------------
+        if (cfg.maxEntries > 0) {
+            int total = 0;
+            for (JarIO.Entry e : jar.entries) total += 1 + e.dups.size();
+            int dropped = 0;
+            for (int idx = jar.entries.size() - 1; idx >= genStart && total > cfg.maxEntries; idx--) {
+                JarIO.Entry e = jar.entries.get(idx);
+                if (e.name.equals("META-INF/MANIFEST.MF")) continue;
+                if (guardianInternal != null && (e.name.equals(guardianInternal + ".class") || e.name.equals(gateInternal + ".class")))
+                    continue;   // entrypoint/delegation targets must exist
+                total -= 1 + e.dups.size();
+                jar.entries.remove(idx);
+                dropped++;
+            }
+            if (dropped > 0) {
+                Log.warn("--max-entries " + cfg.maxEntries + " reached: trimmed " + dropped
+                        + " generated entries (flood/decoy layers reduced, original classes untouched)");
+                st.trimmedEntries = dropped;
             }
         }
 

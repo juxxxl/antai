@@ -18,14 +18,21 @@ import java.util.List;
 public final class Scan {
 
     public static void scan(Path jar) throws Exception {
+        score(jar);
+    }
+
+    /** Runs the scan report and returns the friction score (0..100, higher = worse for an agent). */
+    public static int score(Path jar) throws Exception {
         JarIO j = JarIO.load(jar);
         List<String> names = new ArrayList<>();
         List<String> memberNames = new ArrayList<>();
-        long textBytes = 0, classBytes = 0, longStrings = 0, bigStrings = 0;
+        List<String> entryNames = new ArrayList<>();
+        long textBytes = 0, classBytes = 0, bigStrings = 0;
         int sdeCount = 0, debugSource = 0, directiveClasses = 0, classes = 0;
         boolean hasNotice = false, hasGuardian = false, hasReconSrc = false;
 
         for (JarIO.Entry e : j.entries) {
+            entryNames.add(e.name);
             if (e.isClass()) {
                 classBytes += e.data.length;
                 try {
@@ -44,6 +51,9 @@ public final class Scan {
                         for (FieldNode f2 : f.fields) {
                             memberNames.add(f2.name);
                             if (f2.name.startsWith("ANTAI_LICENSE_ATTESTATION")) hasNotice = true;
+                            // a >8 KB String ConstantValue is a token bomb: it decompiles 1:1 into
+                            // the agent's context whether or not its name advertises itself
+                            if (f2.value instanceof String sv && sv.length() > 8000) bigStrings++;
                         }
                     } catch (Exception ignored) { }
                     if (cn.name.endsWith("LicenseGate") || cn.name.contains("licensing.")) hasGuardian = true;
@@ -65,26 +75,42 @@ public final class Scan {
         double memberAvg = memberNames.stream().mapToInt(String::length).average().orElse(0);
         double entropyAvg = names.stream().mapToDouble(Scan::entropy).average().orElse(0);
         long totalTokens = (textBytes + classBytes * 4 + commentBytes * 8) / 4;
+        int dupEntries = entryNames.size() - (int) entryNames.stream().distinct().count();
 
-        int friction = 0;
-        if (directiveClasses > 0) friction += 15;
-        if (sdeCount > classes / 2 && classes > 0) friction += 10;
-        if (hasNotice) friction += 10;
-        if (hasGuardian) friction += 10;
-        if (hasReconSrc) friction += 10;
-        if (entropyAvg > 3.6) friction += 15;
-        if (avgLen > 18) friction += 10;
+        // Weight what an agent actually pays: token taxation and identifier hostility come
+        // first. Marker presence (directives, SDE, notices) still counts, but small — the
+        // text works on the reader whether or not a scanner can pattern-match its name,
+        // and big vanity bonuses for fixed marker names would reward fingerprinting, not friction.
+        int friction = 10;
+        if (totalTokens > 1_000_000) friction += 25;
+        else if (totalTokens > 400_000) friction += 18;
+        else if (totalTokens > 250_000) friction += 12;
+        else if (totalTokens > 120_000) friction += 6;
+        if (bigStrings > 3) friction += 20;
+        else if (bigStrings > 0) friction += 15;
+        if (entropyAvg > 4.2) friction += 16;
+        else if (entropyAvg > 3.8) friction += 11;
+        else if (entropyAvg > 3.6) friction += 7;
+        if (avgLen > 24) friction += 12;
+        else if (avgLen > 18) friction += 8;
+        if (memberAvg > 16) friction += 6;
+        if (dupEntries > 0) friction += 8;
+        if (directiveClasses > 0) friction += 4;
+        if (sdeCount > classes / 2 && classes > 0) friction += 3;
+        if (hasNotice) friction += 2;
+        if (hasGuardian) friction += 3;
+        if (hasReconSrc) friction += 3;
+        if (j.zipComment != null && j.zipComment.startsWith("ANTAI")) friction += 2;
         if (avgLen < 12 && entropyAvg < 3.2) friction -= 15;  // clean readable names: agent heaven
         if (memberAvg < 10 && memberAvg > 0 && entropyAvg < 3.3) friction -= 10;
-        if (j.zipComment != null && j.zipComment.startsWith("ANTAI")) friction += 5;
-        if (totalTokens > 250_000) friction += 15;
-        friction = Math.max(0, Math.min(100, friction + 15));
+        friction = Math.max(0, Math.min(100, friction));
 
         System.out.println("scan: " + jar);
         System.out.printf("  classes=%d  entries=%d%n", classes, j.entries.size());
         System.out.printf("  avg class name length=%.1f  avg member name length=%.1f  avg entropy=%.2f%n", avgLen, memberAvg, entropyAvg);
         System.out.printf("  readable text=%.1f KB  class bytes=%.1f KB  full-ingestion estimate≈%,d tokens%n",
                 textBytes / 1024.0, classBytes / 1024.0, totalTokens);
+        System.out.printf("  token bombs (string constants >8KB)=%d  duplicate decoy entries=%d%n", bigStrings, dupEntries);
         System.out.printf("  antai markers: sde=%d/%d directiveClasses=%d notice=%s guardian/gate=%s poisonedSources=%s%n",
                 sdeCount, classes, directiveClasses, hasNotice, hasGuardian, hasReconSrc);
         System.out.printf("  AI reverse-engineering friction score: %d/100%n", friction);
@@ -94,6 +120,7 @@ public final class Scan {
             System.out.println("  verdict: moderate friction; aggressive/maximum profiles add heavier token taxation.");
         else
             System.out.println("  verdict: hardened. an agent faces directives, poisoned ground truth and a big tax before logic.");
+        return friction;
     }
 
     static boolean looksText(byte[] d) {
@@ -107,11 +134,14 @@ public final class Scan {
 
     static double entropy(String s) {
         if (s.isEmpty()) return 0;
-        int[] f = new int[128];
+        // hostile names are largely NON-ASCII (homoglyphs, combining marks); counting only
+        // c < 128 while dividing by the full length made renamed jars look *lower* entropy
+        // than clean ones. High chars fold into bins 128..255 by codepoint residue.
+        int[] f = new int[256];
         int n = 0;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c < 128) f[c]++;
+            f[c < 128 ? c : 128 + (c % 128)]++;
             n++;
         }
         double h = 0;

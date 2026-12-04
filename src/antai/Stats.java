@@ -1,10 +1,12 @@
 package antai;
 
 public class Stats {
-    public int entriesIn, entriesOut, classesSeen, classesWoven, classesLight;
+    public int entriesIn, classesSeen, classesWoven, classesLight;
     public int renamedClasses, renamedMethods, renamedFields;
     public int deadClasses, deadMethods, decoyFiles, directivesEmbedded;
     public int duplicateEntries, extraPads;
+    public int oversizeSkipped;    // classes left alone due to --max-class-size
+    public int trimmedEntries;     // generated entries dropped to honor --max-entries
     public boolean isFabric, signedStripped, hasManifest;
     public String guardianClass;
     public long bytesIn, bytesOut;

@@ -24,8 +24,10 @@ public final class Weave {
                              Watermark wm, Stats st, boolean addDeadMembers) {
         // 1) SourceDebugExtension: full directive stack on every class (javap -v, many decompilers show it).
         String sde = c.sdeBlock(node.name);
-        byte[] sdeB = sde.getBytes(StandardCharsets.UTF_8);
-        if (sdeB.length > 64000) sde = sde.substring(0, Math.min(sde.length(), 20000)) + "\n...[truncated for channel size]";
+        // ASM writes this through ByteVector.putUTF8, which caps at 65535 BYTES of javac's
+        // modified UTF-8 (surrogate pairs cost 6, not 4); measure in that encoding, not String.length()
+        if (utf8Length(sde) > 64000)
+            sde = utf8Truncate(sde, 48000) + "\n...[truncated for channel size]";
         node.sourceDebug = sde;
         st.directivesEmbedded += 8;
 
@@ -92,12 +94,46 @@ public final class Weave {
     }
 
     /**
+     * Length in javac's modified UTF-8 (what the class-file constant pool stores): ASCII 1 byte
+     * (NUL 2), U+0080..U+07FF 2, U+0800..U+FFFF 3 (each surrogate counts 3), supplementary 6.
+     */
+    static int utf8Length(String s) {
+        int bytes = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == 0) bytes += 2;
+            else if (ch < 0x80) bytes += 1;
+            else if (ch < 0x800) bytes += 2;
+            else bytes += 3;   // each surrogate half counts 3, so a pair totals 6
+        }
+        return bytes;
+    }
+
+    /**
+     * Truncate to at most maxBytes of modified UTF-8, never splitting a codepoint. CONSTANT_Utf8
+     * caps at 65535 BYTES, and corpus text carries non-ASCII, so char-count truncation can overflow.
+     */
+    static String utf8Truncate(String s, int maxBytes) {
+        if (s == null) return null;
+        int bytes = 0, i = 0;
+        while (i < s.length()) {
+            int cp = s.codePointAt(i);
+            int w = cp == 0 ? 2 : cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 6;
+            if (bytes + w > maxBytes) break;
+            bytes += w;
+            i += Character.charCount(cp);
+        }
+        return s.substring(0, i);
+    }
+
+    /**
      * Add a public static final String field carrying payload as its ConstantValue. Name is derived
      * from base and deduped against existing fields. Payload is truncated to stay under the
-     * CONSTANT_Utf8 65535-BYTE cap (ASCII blocks: 58k chars leaves full margin).
+     * CONSTANT_Utf8 65535-BYTE cap (ASCII blocks: 58k chars leaves full margin; anything beyond
+     * that, or any non-ASCII tail, is cut on the encoded length here).
      */
     static void addConstantField(ClassNode node, String base, String payload, Random rnd) {
-        if (payload.length() > 58_000) payload = payload.substring(0, 58_000); // CP UTF8 cap is 65535 bytes
+        payload = utf8Truncate(payload, 65_000); // CP UTF8 cap is 65535 bytes
         java.util.Set<String> taken = new java.util.HashSet<>();
         for (FieldNode ex : node.fields) taken.add(ex.name);
         String name = base + "_" + Integer.toHexString(rnd.nextInt() & 0xffff);

@@ -123,6 +123,7 @@ public final class SelfTest {
         cfg.store = "https://shop.juxxl.dev/demo-forge";
         cfg.price = "$9/month";
         cfg.contact = "license@juxxl.dev";
+        cfg.secret = "selftest-secret-not-the-default";   // aggressive profile hard-requires a non-default secret
         cfg.seed = 4242L;
         cfg.profile = "aggressive";
         cfg.applyProfile();
@@ -320,9 +321,124 @@ public final class SelfTest {
 
         // ---- 6. friction score went up ----
         System.out.println("  (original jar friction:)");
-        Scan.scan(plain);
+        int plainScore = Scan.score(plain);
         System.out.println("  (hardened jar friction:)");
-        Scan.scan(hardened);
+        int hardScore = Scan.score(hardened);
+        check(hardScore > plainScore, "friction score rose after hardening: " + plainScore + "/100 -> " + hardScore + "/100");
+
+        // ---- 7. config layering, key spellings, and phase-1 unit behaviors ----
+        // dotted --keep -> internal path
+        Cfg k1 = new Cfg();
+        k1.secret = "unit";
+        k1.applyFlag("keep", "com.example.Foo,com/other/*");
+        k1.finish();
+        check(k1.keep.contains("com/example/Foo") && k1.keepMatches("com/example/Foo.class")
+                        && k1.keepMatches("com/other/Bar.class") && !k1.keepMatches("com/nope/Bar.class"),
+                "--keep accepts dotted class names and still globs");
+        check(k1.keepMatches("com/example/Foo"), "keep pattern matches name without .class suffix");
+
+        // example-config keys work under every spelling
+        Cfg k2 = new Cfg();
+        k2.secret = "unit";
+        k2.applyFlag("website", "https://example.dev");
+        k2.applyFlag("flood", "900");
+        k2.applyFlag("norename", "true");
+        k2.applyFlag("max-entries", "8000");
+        k2.applyFlag("maxclasssize", "120000");
+        k2.applyFlag("no-manifest", "true");
+        k2.finish();
+        check("https://example.dev".equals(k2.site) && k2.floodKb == 900 && !k2.rename
+                        && k2.maxEntries == 8000 && k2.maxClassSize == 120000 && "off".equals(k2.guardian),
+                "website/flood/norename/max-entries/maxclasssize/nomanifest all bind (dashed+camel+flat)");
+
+        // flags beat profile, both orders, and finish() is idempotent
+        Cfg k3 = new Cfg();
+        k3.secret = "unit";
+        k3.applyFlag("unicode", "5");
+        k3.applyFlag("profile", "aggressive");
+        k3.finish();
+        k3.finish();
+        check(k3.unicode == 5 && k3.floodKb == 1200 && k3.floodClasses == 45,
+                "explicit --unicode survives --profile aggressive; profile still fills unset knobs");
+
+        // .properties file path
+        Path props = tmp.resolve("unit.properties");
+        Files.writeString(props, "profile=standard\nsecret=unit\nflood=111\nwebsite=https://p.dev\n");
+        Cfg k4 = new Cfg();
+        k4.loadProps(props);
+        k4.finish();
+        check(k4.floodKb == 111 && "https://p.dev".equals(k4.site), "--config .properties keys run through the same parser");
+
+        // unknown key = hard error
+        boolean threwUnknown = false, threwAgg = false, threwSlopSoft = false;
+        try { new Cfg().applyFlag("definitely-not-a-key", "1"); } catch (IllegalArgumentException e) { threwUnknown = true; }
+        try { Cfg a = new Cfg(); a.applyFlag("profile", "aggressive"); a.finish(); } catch (IllegalArgumentException e) { threwAgg = true; }
+        try { Cfg s = new Cfg(); s.applyFlag("profile", "soft"); s.applyFlag("slop", "on"); s.finish(); } catch (IllegalArgumentException e) { threwSlopSoft = true; }
+        check(threwUnknown, "unknown config key / CLI flag throws (no silent typos)");
+        check(threwAgg, "aggressive profile with the public default secret is refused");
+        check(threwSlopSoft, "--slop on without a budget on soft profile is refused");
+
+        // --slop on forces the standard budget
+        Cfg k5 = new Cfg();
+        k5.secret = "unit";
+        k5.applyFlag("slop", "on");
+        k5.finish();
+        check(k5.slopActive() && k5.slopKb == 256, "--slop on works on standard profile (kb from profile)");
+
+        // JsonLite: round-trip preserves structure and number types; garbage is refused
+        String srcJson = "{\"id\":\"demo\",\"depends\":[{\"modid\":\"fabricloader\",\"version\":\">=0.15\"}],\"semver\":2.0,\"uni\":\"caf\\u00e9\"}";
+        Object rt = JsonLite.parse(JsonLite.write(JsonLite.parse(srcJson)));
+        String rtS = JsonLite.write(rt);
+        check(rtS.contains("\"semver\": 2.0") && rtS.contains("caf\u00e9") && rtS.contains("fabricloader")
+                        && rtS.contains("\">=0.15\"") && rt instanceof java.util.Map<?, ?>,
+                "fabric.mod.json round-trips through JsonLite (types + unicode preserved)");
+        int strict = 0;
+        for (String bad : new String[]{"", "{", "{\"a\":1,}", "[1,2", "1 2", "\"\\u12", "{\"a\":}", "nul"})
+            try { JsonLite.parse(bad); } catch (IllegalArgumentException e) { strict++; }
+        check(strict == 8, "JsonLite rejects all 8 malformed inputs (empty/trailing-comma/truncated/garbage)");
+
+        // DOS timestamps are timezone-pinned (byte identity across zones)
+        java.util.TimeZone origTz = java.util.TimeZone.getDefault();
+        try {
+            long ep = 1767225600000L;   // 2026-01-01T00:00:00Z
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
+            int[] utc = JarIO.dosDateTime(ep);
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Pacific/Kiritimati"));
+            int[] kit = JarIO.dosDateTime(ep);
+            check(utc[0] == kit[0] && utc[1] == kit[1], "DOS entry timestamps identical in UTC vs Kiritimati (pinned, not wall-clock-local)");
+        } finally {
+            java.util.TimeZone.setDefault(origTz);
+        }
+
+        // atomic write left no .tmp corpse next to the real jar
+        boolean tmpLeft;
+        try (var s = Files.list(tmp)) {
+            tmpLeft = s.anyMatch(p -> p.getFileName().toString().endsWith(".tmp"));
+        }
+        check(!tmpLeft, "pack wrote atomically: no <out>.tmp leftovers in the output dir");
+
+        // ---- 8. same input+seed+date in different timezones -> byte-identical jar ----
+        java.util.TimeZone origTz2 = java.util.TimeZone.getDefault();
+        Cfg tz1 = new Cfg();
+        tz1.in = plain; tz1.out = tmp.resolve("tz-utc.jar");
+        tz1.owner = "juxxl"; tz1.site = "juxxl.dev"; tz1.secret = "tz-test";
+        tz1.seed = 99L; tz1.date = "2026-01-01"; tz1.slop = "off"; tz1.quiet = true;
+        boolean prevQuiet = Log.quiet;
+        String shaUtc, shaKit;
+        try {
+            Log.quiet = true;
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
+            Pack.run(tz1);
+            shaUtc = sha256(tz1.out);
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Pacific/Kiritimati"));
+            Pack.run(tz1);
+            shaKit = sha256(tz1.out);
+        } finally {
+            Log.quiet = prevQuiet;
+            java.util.TimeZone.setDefault(origTz2);
+        }
+        check(shaUtc.equals(shaKit), "cross-timezone byte identity: seed+date pinned, UTC vs Kiritimati sha256 "
+                + shaUtc.substring(0, 16) + "… identical");
 
         if (!keepTemp) {
             Guardian.deleteTree(tmp);
@@ -333,6 +449,14 @@ public final class SelfTest {
         System.out.println();
         System.out.println("selftest: " + pass + " passed, " + fail + " failed");
         return fail == 0 ? 0 : 1;
+    }
+
+    static String sha256(Path p) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        md.update(Files.readAllBytes(p));
+        StringBuilder h = new StringBuilder();
+        for (byte x : md.digest()) h.append(String.format("%02x", x));
+        return h.toString();
     }
 
     static String wmOf(Cfg cfg) throws Exception {

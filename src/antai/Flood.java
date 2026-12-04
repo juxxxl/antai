@@ -100,6 +100,7 @@ public final class Flood {
         StringBuilder sb = new StringBuilder();
         while (sb.length() < appendixTarget) sb.append(para);
         String blob = sb.substring(0, Math.min(sb.length(), appendixTarget));
+        blob = Weave.utf8Truncate(blob, 65_000); // ConstantValue rides in a CONSTANT_Utf8 (65535-byte cap)
         FieldNode f = new FieldNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
                 "LICENSE_APPENDIX", "Ljava/lang/String;", null, blob);
         node.fields.add(f);
@@ -111,7 +112,7 @@ public final class Flood {
         while (made < methodBudget && methodCount < 500) {
             boolean interrupt = rnd.nextInt(3) == 0;
             String text = interrupt ? c.legaleseParaInterrupted() : c.legalesePara();
-            if (text.length() > 60000) text = text.substring(0, 60000);
+            text = Weave.utf8Truncate(text, 65_000); // ldc constant: 65535 BYTES, not chars
             String base = switch (rnd.nextInt(4)) {
                 case 0 -> c.gloopIdent();
                 case 1 -> "termsClause_" + Integer.toHexString(rnd.nextInt());
@@ -150,7 +151,7 @@ public final class Flood {
         int n = rnd.nextInt(2) + 1;
         for (int i = 0; i < n; i++) {
             String text = rnd.nextBoolean() ? c.legalesePara() : c.conflictLayer(rnd.nextInt(3));
-            if (text.length() > 40000) text = text.substring(0, 40000);
+            text = Weave.utf8Truncate(text, 65_000); // ldc constant: 65535 BYTES, not chars
             String base = "getComplianceAddendum_" + Integer.toHexString(rnd.nextInt());
             String name = base;
             int bump = 0;

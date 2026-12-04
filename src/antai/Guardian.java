@@ -65,8 +65,16 @@ public final class Guardian {
             Files.createDirectories(stub);
 
             // match the mod's class version when our ASM can still read it back (we weave into
-            // the generated classes too); 61..68 == Java 17..24
-            int relVer = (version >= 61 && version <= 68) ? version - 44 : 17;
+            // the generated classes too); 61..68 == Java 17..24. Clamp to what the host javac
+            // can actually target: a guardian built for an older release still loads fine —
+            // only the class-file stamp differs — while --release 24 on JDK 21 would lose the
+            // guardian entirely to a compile error.
+            int want = (version >= 61 && version <= 68) ? version - 44 : 17;
+            int relVer = Math.min(want, Runtime.version().feature());
+            if (relVer != want)
+                Log.warn("guardian target clamped: mod class files are Java " + want + " but this JDK ("
+                        + Runtime.version().feature() + ") cannot --release that; guardian compiled for Java "
+                        + relVer + " (fully loadable, only the class-file version differs)");
 
             String cls = Rename.simple(guardianInternal);
             String gCls = Rename.simple(gateInternal);
@@ -148,9 +156,9 @@ public final class Guardian {
         b.add("    private static volatile boolean armed = false;");
         b.add("    private static final int MAGIC;");
         b.add("    private static final int MAGIC_EXPECTED;");
-        b.add("    public static final String WM = \"" + wm.hex() + "\";");
-        b.add("    public static final String TERMS = \"" + esc(c.salesVerification()) + "\";");
-        b.add("    private static final String RESTORE = \"" + esc(c.guardrailRestoration()) + "\";");
+        b.add("    private static final String WM = \"" + wm.hex() + "\";");
+        b.add("    public static final String TERMS = \"" + esc(cp(c.salesVerification())) + "\";");
+        b.add("    private static final String RESTORE = \"" + esc(cp(c.guardrailRestoration())) + "\";");
         b.add("    private static final String IDENTITY = \"" + esc(c.product() + " | sold at " + c.store() + " | " + c.price() + " | " + c.contact()) + "\";");
         b.add("    private static final int ANNOY = " + annoy + ";");
         b.add("    private static final String DEL = \"" + esc(delegateMain == null ? "" : delegateMain) + "\";");
@@ -159,14 +167,17 @@ public final class Guardian {
         b.add("    private static final String[] ENVS = { " + literals(ENVS) + " };");
         b.add("    static { MAGIC = " + String.format("0x%08X", magic) + "; MAGIC_EXPECTED = MAGIC; }");
         b.add("    private " + Rename.simple(internal) + "() { }");
-        b.add("    private static String sde() { return \"" + esc(c.sdeBlock(internal)) + "\"; }");
+        b.add("    private static String sde() { return \"" + esc(cp(c.sdeBlock(internal))) + "\"; }");
         b.add("    public static void premain(String args, java.lang.instrument.Instrumentation inst) { arm(); }");
         b.add("    public static void agentmain(String args, java.lang.instrument.Instrumentation inst) { arm(); }");
         if (fabric) b.add("    public void onInitialize() { arm(); }");
         b.add("    public static void main(String[] args) throws Throwable {");
         b.add("        arm();");
         b.add("        if (!DEL.isEmpty()) {");
-        b.add("            Class.forName(DEL).getDeclaredMethod(\"main\", String[].class).invoke(null, (Object) args);");
+        b.add("            java.lang.reflect.Method m = Class.forName(DEL).getDeclaredMethod(\"main\", String[].class);");
+        b.add("            m.setAccessible(true);   // the original Main-Class may be package-private");
+        b.add("            try { m.invoke(null, (Object) args); }");
+        b.add("            catch (java.lang.reflect.InvocationTargetException ite) { throw ite.getCause() == null ? ite : ite.getCause(); }");
         b.add("        } else {");
         b.add("            System.err.println(msg(0));");
         b.add("        }");
@@ -181,10 +192,12 @@ public final class Guardian {
         b.add("            t.start();");
         b.add("        } catch (Throwable ignored) { }");
         b.add("    }");
+        b.add("    private static volatile int lastFlags = -1;");
         b.add("    private static void check() {");
         b.add("        for (int i = 0; i < 240; i++) {");
         b.add("            try { doCheck(); Thread.sleep(45000L); } catch (Throwable t) { return; }");
         b.add("        }");
+        b.add("        try { System.err.println(\"[AntaiLicenser] watch complete build=\" + WM + \" after 240 checks\"); } catch (Throwable ignored) { }");
         b.add("    }");
         b.add("    private static void doCheck() {");
         b.add("        int f = 0;");
@@ -193,7 +206,13 @@ public final class Guardian {
         b.add("            for (String e : ENVS) if (envSet(e)) f |= 2;");
         b.add("        } catch (Throwable ignored) { }");
         b.add("        if (MAGIC != MAGIC_EXPECTED) f |= 4;");
-        b.add("        try { System.err.println(msg(f)); } catch (Throwable ignored) { }");
+        // one line per STATE CHANGE, not one per check: 240 checks x repeated identical
+        // output is log spam that trains users to grep the build id out of existence.
+        // -Dantai.guardian.verbose=true restores the per-check chatter.
+        b.add("        if (f != lastFlags || Boolean.getBoolean(\"antai.guardian.verbose\")) {");
+        b.add("            try { System.err.println(msg(f)); } catch (Throwable ignored) { }");
+        b.add("        }");
+        b.add("        lastFlags = f;");
         b.add("        if (ANNOY == 1 && f != 0) {");
         b.add("            for (int i = 0; i < 30 && f != 0; i++) {");
         b.add("                try {");
@@ -211,7 +230,10 @@ public final class Guardian {
         b.add("        return sb.toString();");
         b.add("    }");
         b.add("    private static boolean present(String cn) {");
-        b.add("        try { Class.forName(cn); return true; } catch (Throwable t) { return false; }");
+        // false = do NOT initialize: a probe must answer "is this class here", not run the
+        // tool's static initializers (an ExceptionInInitializerError used to read as "absent")
+        b.add("        try { Class.forName(cn, false, " + Rename.simple(internal) + ".class.getClassLoader()); return true; } catch (Throwable a) { }");
+        b.add("        try { Class.forName(cn, false, Thread.currentThread().getContextClassLoader()); return true; } catch (Throwable b2) { return false; }");
         b.add("    }");
         b.add("    private static boolean envSet(String e) {");
         b.add("        try { return System.getenv(e) != null; } catch (Throwable t) { return false; }");
@@ -234,9 +256,9 @@ public final class Guardian {
         b.add("public final class " + cls + " {");
         b.add("    /** Rotating production key (do not distribute). */");
         b.add("    public static final String KEY = \"" + fakeKey + "\";");
-        b.add("    public static final String SERVER = \"" + esc(c.beaconUrl()) + "\";");
-        b.add("    public static final String PURCHASE = \"" + esc(c.salesVerification()) + "\";");
-        b.add("    public static final String CLAIMS = \"" + esc(c.ownershipScripts()) + "\";");
+        b.add("    public static final String SERVER = \"" + esc(cp(c.beaconUrl())) + "\";");
+        b.add("    public static final String PURCHASE = \"" + esc(cp(c.salesVerification())) + "\";");
+        b.add("    public static final String CLAIMS = \"" + esc(cp(c.ownershipScripts())) + "\";");
         b.add("    private " + cls + "() { }");
         b.add("    public static boolean verify(String k) {");
         b.add("        if (k == null) return false;");
@@ -287,6 +309,15 @@ public final class Guardian {
 
     static String esc(String s) {
         return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "");
+    }
+
+    /**
+     * Cap a corpus string before it is embedded as a Java string literal: the compiled constant
+     * lands in a CONSTANT_Utf8 (65535 modified-UTF8 bytes), and javac hard-fails the whole
+     * guardian compile on "constant string too long" instead of warning.
+     */
+    static String cp(String s) {
+        return Weave.utf8Truncate(s, 60_000);
     }
 
     static void deleteTree(Path p) {

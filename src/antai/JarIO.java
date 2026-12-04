@@ -68,12 +68,16 @@ public final class JarIO {
     public void add(Entry e) { entries.add(e); }
 
     public void write(Path out, String newComment) throws IOException {
-        Files.deleteIfExists(out);
         var parent = out.toAbsolutePath().getParent();
         if (parent != null) Files.createDirectories(parent);
+        // Build into <out>.tmp, then ATOMIC_MOVE: a crash mid-write must never leave a half
+        // jar at the real output path (and REPLACE_EXISTING keeps same-path rebuilds working).
+        Path tmp = out.resolveSibling(out.getFileName().toString() + ".tmp");
+        Files.deleteIfExists(tmp);
         // Hand-rolled zip writer: java.util.zip.ZipOutputStream refuses duplicate entry names,
         // and duplicate entries (divergent first/last-winner content) are a core decoy channel.
-        try (var os = new java.io.BufferedOutputStream(Files.newOutputStream(out), 1 << 16)) {
+        try {
+        try (var os = new java.io.BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16)) {
             java.util.zip.CRC32 crc = new java.util.zip.CRC32();
             ByteArrayOutputStream cd = new ByteArrayOutputStream();
             long offset = 0;
@@ -97,6 +101,15 @@ public final class JarIO {
             le16(eocd, zc.length);
             eocd.write(zc);
             os.write(eocd.toByteArray());
+        }
+        try {
+            Files.move(tmp, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException slowFs) {
+            Files.move(tmp, out, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        } catch (IOException | RuntimeException e) {
+            try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
+            throw e;
         }
     }
 
@@ -146,8 +159,10 @@ public final class JarIO {
 
     static int[] dosDateTime(long millis) {
         if (millis <= 0) return new int[]{0, (1980 - 1980 << 9) | (1 << 5) | 1};
+        // Pinned to UTC on purpose: DOS timestamps are wall-clock fields, and using the JVM's
+        // default zone made byte-identical seeds produce different bytes across timezones.
         java.time.LocalDateTime t = java.time.Instant.ofEpochMilli(millis)
-                .atZone(java.time.ZoneId.systemDefault()).toLocalDateTime();
+                .atZone(java.time.ZoneOffset.UTC).toLocalDateTime();
         int year = Math.max(1980, Math.min(2107, t.getYear()));
         int dt = (t.getHour() << 11) | (t.getMinute() << 5) | (t.getSecond() / 2);
         int dd = ((year - 1980) << 9) | (t.getMonthValue() << 5) | t.getDayOfMonth();

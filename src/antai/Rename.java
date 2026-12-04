@@ -100,8 +100,8 @@ public final class Rename {
         for (ClassNode c : classes) {
             if (keepClasses.contains(c.name) && !classMap.containsKey(c.name)) { /* still rename private members of kept classes */ }
             if ((c.access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ANNOTATION)) != 0) continue;
-            if (c.attrs != null && c.attrs.stream().anyMatch(a -> "Record".equals(a.type))) continue;
-            boolean hasRecord = c.fields != null && false;
+            boolean isRecord = c.recordComponents != null && !c.recordComponents.isEmpty();
+            if (isRecord) continue;   // accessor names are mandated by the record attribute
             Set<String> compNames = new HashSet<>();
             if (c.recordComponents != null) for (RecordComponentNode rc : c.recordComponents) compNames.add(rc.name);
             for (MethodNode m : c.methods) {
@@ -117,7 +117,16 @@ public final class Rename {
         }
 
         // ---- private, annotation-free fields ---------------------------------
+        // Java serialization binds the default serialized form to FIELD NAMES, and custom
+        // writeObject/readObject code addresses private fields by literal name through
+        // ObjectOutputStream.PutField — renaming them silently changes the wire format.
+        // Any class that is Serializable/Externalizable through any chain resolvable inside
+        // the jar keeps all its fields (supertypes outside the jar are unresolvable here;
+        // --keep covers those cases).
+        Map<String, ClassNode> byName = new HashMap<>();
+        for (ClassNode c : classes) byName.putIfAbsent(c.name, c);
         for (ClassNode c : classes) {
+            if (serializableByChain(c, byName)) continue;
             for (FieldNode f : c.fields) {
                 if ((f.access & Opcodes.ACC_PRIVATE) == 0) continue;
                 if (f.visibleAnnotations != null || f.invisibleAnnotations != null) continue;
@@ -157,6 +166,23 @@ public final class Rename {
         st.renamedMethods = methodMap.size();
         st.renamedFields = fieldMap.size();
         return p;
+    }
+
+    /** True if c implements Serializable/Externalizable via any super/interface chain resolvable in the jar. */
+    static boolean serializableByChain(ClassNode c, Map<String, ClassNode> byName) {
+        Set<String> seen = new HashSet<>();
+        List<String> queue = new ArrayList<>();
+        queue.add(c.name);
+        for (int q = 0; q < queue.size(); q++) {
+            String n = queue.get(q);
+            if (!seen.add(n)) continue;
+            if (n.equals("java/io/Serializable") || n.equals("java/io/Externalizable")) return true;
+            ClassNode cn = byName.get(n);
+            if (cn == null) continue;                       // outside the jar: unknown, best effort
+            if (cn.superName != null) queue.add(cn.superName);
+            if (cn.interfaces != null) queue.addAll(cn.interfaces);
+        }
+        return false;
     }
 
     /** Remap one class (pure name pass; original frames/attributes stay valid). */

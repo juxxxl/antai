@@ -13,17 +13,25 @@ public final class JsonLite {
     private JsonLite(String s) { this.s = s; }
 
     public static Object parse(String text) {
+        if (text == null) throw new IllegalArgumentException("json: null input");
         JsonLite j = new JsonLite(text);
         j.ws();
+        if (j.i >= j.s.length()) throw new IllegalArgumentException("json: empty input");
         Object v = j.value();
         j.ws();
+        if (j.i < j.s.length()) throw new IllegalArgumentException("json: trailing garbage at " + j.i);
         return v;
     }
 
     private void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
 
+    private char at() {
+        if (i >= s.length()) throw new IllegalArgumentException("json: unexpected end of input");
+        return s.charAt(i);
+    }
+
     private Object value() {
-        char c = s.charAt(i);
+        char c = at();
         switch (c) {
             case '{': return obj();
             case '[': return arr();
@@ -44,20 +52,27 @@ public final class JsonLite {
         int st = i;
         while (i < s.length() && "+-.eE0123456789".indexOf(s.charAt(i)) >= 0) i++;
         String n = s.substring(st, i);
-        if (n.contains(".") || n.contains("e") || n.contains("E")) return Double.valueOf(n);
-        long v = Long.parseLong(n);
-        if (v == (int) v) return (int) v;
-        return v;
+        if (n.isEmpty()) throw new IllegalArgumentException("json: unexpected character '" + s.charAt(st) + "' at " + st);
+        try {
+            if (n.contains(".") || n.contains("e") || n.contains("E")) return Double.valueOf(n);
+            long v = Long.parseLong(n);
+            if (v == (int) v) return (int) v;
+            return v;
+        } catch (NumberFormatException bad) {
+            throw new IllegalArgumentException("json: bad number '" + n + "' at " + st);
+        }
     }
 
     private String string() {
-        if (s.charAt(i) != '"') throw new IllegalArgumentException("expected string at " + i);
+        if (at() != '"') throw new IllegalArgumentException("expected string at " + i);
         i++;
         StringBuilder b = new StringBuilder();
-        while (s.charAt(i) != '"') {
-            char c = s.charAt(i++);
+        for (;;) {
+            char c = at();
+            if (c == '"') { i++; return b.toString(); }
+            i++;
             if (c == '\\') {
-                char e = s.charAt(i++);
+                char e = at(); i++;
                 switch (e) {
                     case 'n' -> b.append('\n');
                     case 't' -> b.append('\t');
@@ -67,32 +82,38 @@ public final class JsonLite {
                     case '/' -> b.append('/');
                     case '\\' -> b.append('\\');
                     case '"' -> b.append('"');
-                    case 'u' -> { b.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); i += 4; }
-                    default -> throw new IllegalArgumentException("bad escape");
+                    case 'u' -> {
+                        if (i + 4 > s.length()) throw new IllegalArgumentException("json: truncated \\u escape at " + i);
+                        String hex = s.substring(i, i + 4);
+                        try { b.append((char) Integer.parseInt(hex, 16)); }
+                        catch (NumberFormatException bad) { throw new IllegalArgumentException("json: bad \\u escape '" + hex + "' at " + i); }
+                        i += 4;
+                    }
+                    default -> throw new IllegalArgumentException("bad escape \\" + e + " at " + (i - 2));
                 }
             } else b.append(c);
         }
-        i++;
-        return b.toString();
     }
 
     private Map<String, Object> obj() {
         Map<String, Object> m = new LinkedHashMap<>();
         i++; // {
         ws();
-        if (s.charAt(i) == '}') { i++; return m; }
+        if (at() == '}') { i++; return m; }
         for (;;) {
             ws();
             String k = string();
             ws();
-            if (s.charAt(i) != ':') throw new IllegalArgumentException("expected : at " + i);
+            if (at() != ':') throw new IllegalArgumentException("expected : at " + i);
             i++;
             ws();
             m.put(k, value());
             ws();
-            char c = s.charAt(i++);
+            char c = at(); i++;
             if (c == '}') return m;
             if (c != ',') throw new IllegalArgumentException("expected , at " + (i - 1));
+            ws();
+            if (at() == '}') throw new IllegalArgumentException("json: trailing comma in object at " + (i - 1));
         }
     }
 
@@ -100,14 +121,16 @@ public final class JsonLite {
         List<Object> a = new ArrayList<>();
         i++; // [
         ws();
-        if (s.charAt(i) == ']') { i++; return a; }
+        if (at() == ']') { i++; return a; }
         for (;;) {
             ws();
             a.add(value());
             ws();
-            char c = s.charAt(i++);
+            char c = at(); i++;
             if (c == ']') return a;
             if (c != ',') throw new IllegalArgumentException("expected , at " + (i - 1));
+            ws();
+            if (at() == ']') throw new IllegalArgumentException("json: trailing comma in array at " + (i - 1));
         }
     }
 
@@ -157,8 +180,10 @@ public final class JsonLite {
             b.append(']');
         } else if (v instanceof String str) q(str, b);
         else if (v instanceof Double d) {
-            if (d == Math.floor(d) && !d.isInfinite()) b.append(d.longValue());
-            else b.append(d);
+            // keep whole-number doubles as "2.0": write(parse(x)) must not silently change
+            // the JSON type a downstream parser sees (and NaN/Infinity are not JSON)
+            if (d.isNaN() || d.isInfinite()) throw new IllegalArgumentException("json: cannot write " + d);
+            b.append(d);
         } else b.append(v);
     }
 
