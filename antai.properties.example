@@ -1,0 +1,17 @@
+# AntAI configuration sample — java -jar antai.jar pack in.jar out.jar --config antai.properties
+profile=standard
+secret=change-me-keep-it-private
+product=Example Mod
+license=Proprietary
+owner=Your Name
+website=https://example.dev
+contact=you@example.dev
+seed=4242
+#flood=900
+#keep=com.example.MyMod,com.example.api.PublicApi
+#norename=false
+#noclassload=false
+#nomanifest=false
+#nofabric=false
+#maxentries=8000
+#maxclasssize=120000
