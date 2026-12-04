@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "demo",
+  "version": "1.2.3",
+  "name": "Demo Mod",
+  "description": "Fixture mod with ünïcødé description: über ✓ Ñoño — ¡Hola, señor!",
+  "authors": [
+    "Renée Ünïcødé",
+    "开发作者"
+  ],
+  "license": "MIT",
+  "icon": "assets/demo/icon-not-present.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      {
+        "value": "com.example.demo.ExampleModEntrypoint",
+        "adapter": "fabric"
+      }
+    ],
+    "client": [
+      {
+        "value": "com.example.demo.ExampleModEntrypoint"
+      }
+    ],
+    "server": []
+  },
+  "mixins": [
+    "demo.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "~1.20.4",
+    "java": ">=17"
+  },
+  "suggests": {
+    "another-mod": "*"
+  },
+  "custom": {
+    "modmenu": {
+      "links": {
+        "modmenu.discord": "https://discord.example/ünïcødé"
+      }
+    }
+  }
+}

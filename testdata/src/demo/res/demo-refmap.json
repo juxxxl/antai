@@ -1,0 +1,17 @@
+{
+  "mappings": {
+    "com.example.demo.mixin.ExampleMixin": {
+      "injectHook(Ljava/lang/String;)V": "Lnet/example/target/ClientLogic;onInjectHook(Ljava/lang/String;)V"
+    },
+    "com.example.demo.mixin.DemoWidgetMixin": {
+      "onTick()V": "Lnet/minecraft/class_310;method_1877()V"
+    }
+  },
+  "data": {
+    "named:intermediary": {
+      "com.example.demo.mixin.ExampleMixin": {
+        "injectHook(Ljava/lang/String;)V": "Lnet/example/target/ClientLogic;onInjectHook(Ljava/lang/String;)V"
+      }
+    }
+  }
+}
