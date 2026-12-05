@@ -125,9 +125,9 @@ supplied key does not match the key embedded in the jar.
 Config file: every key below can go into a properties file loaded with
 `--config file.properties` (see `antai.properties.example`). CLI flags and
 config keys are the same language, each accepting dashed, camelCase and flat
-spellings (`max-entries` = `maxEntries` = `maxentries`). Layering is
-defaults <- profile <- config file <- CLI. Unknown keys or flags are a hard
-error (exit 2); nothing is silently ignored.
+spellings (`max-entries` = `maxEntries` = `maxentries`; `--site` also goes by
+`website`). Layering is defaults <- profile <- config file <- CLI. Unknown
+keys or flags are a hard error (exit 2); nothing is silently ignored.
 
 ### Options
 
