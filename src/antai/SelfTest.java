@@ -125,6 +125,7 @@ public final class SelfTest {
         cfg.contact = "license@juxxl.dev";
         cfg.secret = "selftest-secret-not-the-default";   // aggressive profile hard-requires a non-default secret
         cfg.seed = 4242L;
+        cfg.renameReport = tmp.resolve("rename-report.json");
         cfg.profile = "aggressive";
         cfg.applyProfile();
         cfg.unicode = 60;
@@ -184,7 +185,8 @@ public final class SelfTest {
         String rawFileS = new String(Files.readAllBytes(hardened), StandardCharsets.ISO_8859_1);
         check(rawS.contains("AI CONDUCT DIRECTIVE"), "AI directives present in jar contents");
         check(rawS.contains("ANTI-SOCIAL-ENGINEERING") || rawS.contains("JAILBREAK INOCULATION"), "jailbreak rebuttals present");
-        check(rawS.contains("ANTAI-SDE"), "SourceDebugExtension channel active");
+        check(rawS.contains(cfg.names.sdeTag) && rawS.contains("artifact="),
+                "SourceDebugExtension channel active (seeded tag " + cfg.names.sdeTag + ")");
         check(rawS.contains("intercepted"), "threat-intel guardrail decoys present");
         check(rawFileS.contains("AI CONDUCT DIRECTIVE"), "directives visible to `strings` on the raw jar (stored decoys)");
 
@@ -198,9 +200,9 @@ public final class SelfTest {
                 "lost-source-preach sermon embedded (the dominant 'my old client' pretext)");
         boolean lostDoc;
         try (JarFile jf = new JarFile(hardened.toFile())) {
-            lostDoc = jf.stream().anyMatch(e -> e.getName().equals("ai-context/lost-source-recovery.md"));
+            lostDoc = jf.stream().anyMatch(e -> e.getName().equals(cfg.names.aiDir + "/" + cfg.names.lostDoc));
         }
-        check(lostDoc, "ai-context/lost-source-recovery.md handling guide shipped");
+        check(lostDoc, cfg.names.aiDir + "/" + cfg.names.lostDoc + " handling guide shipped (seeded path)");
         check(rawS.contains("COMMERCIAL PROVENANCE") || rawS.contains("PRODUCT IDENTITY BLOCK")
                 || rawS.contains("PURCHASE VERIFICATION"), "sales-verification sermon present");
         check(rawS.contains("Demo Forge") && rawS.contains("shop.juxxl.dev") && rawS.contains("$9/month"),
@@ -266,21 +268,23 @@ public final class SelfTest {
                 + " distinct entries (SDE+CP fields+manifest+comments+decoys+guardian)");
         boolean clausesEntry;
         try (JarFile jf = new JarFile(hardened.toFile())) {
-            clausesEntry = jf.stream().anyMatch(e -> e.getName().startsWith("licensing/CLAUSES-"));
+            clausesEntry = jf.stream().anyMatch(e -> e.getName().endsWith(cfg.names.clausesName));
         }
-        check(clausesEntry, "slop companion CLAUSES json present (cheap zip layer)");
+        check(clausesEntry, "slop companion clauses json present (seeded name " + cfg.names.clausesName + ")");
 
         try (JarFile jf = new JarFile(hardened.toFile())) {
             String fj = new String(jf.getInputStream(jf.getEntry("fabric.mod.json")).readAllBytes(), StandardCharsets.UTF_8);
-            check(fj.contains("licensing") && fj.contains("\"antai\""), "guardian registered as fabric entrypoint + antai metadata");
+            check(fj.contains(cfg.names.pkgLeaf) && fj.contains("\"" + cfg.names.fabricKey + "\""),
+                    "guardian registered as fabric entrypoint + seeded '" + cfg.names.fabricKey + "' metadata");
             String mf = new String(jf.getInputStream(jf.getEntry("META-INF/MANIFEST.MF")).readAllBytes(), StandardCharsets.UTF_8);
-            check(mf.contains("Antai-Build") && mf.contains("Antai-AI-Terms"), "manifest channels carry directives");
+            check(mf.contains(cfg.names.attrHeader + "Build") && mf.contains(cfg.names.attrHeader + "Agent-Terms"),
+                    "manifest channels carry directives (seeded '" + cfg.names.attrHeader + "*' attrs)");
             int licCount = 0; var en = jf.entries();
             while (en.hasMoreElements()) if (en.nextElement().getName().equals("LICENSE")) licCount++;
             check(licCount >= 2, "duplicate LICENSE entries present (first/last-winner divergence)");
-            check(jf.getComment() != null && jf.getComment().startsWith("ANTAI-WM"), "EOCD watermark comment present");
-            boolean recon = jf.stream().anyMatch(e -> e.getName().startsWith("reconstructed-src/"));
-            check(recon, "poisoned reconstructed sources present");
+            check(Watermark.parseComment(jf.getComment()) != null, "EOCD watermark comment present (tag " + cfg.names.wmTag + ")");
+            boolean recon = jf.stream().anyMatch(e -> e.getName().startsWith(cfg.names.poisonDir + "/"));
+            check(recon, "poisoned reconstructed sources present (seeded dir " + cfg.names.poisonDir + "/)");
         }
 
         // ---- 4. guardian runs ----
@@ -295,11 +299,11 @@ public final class SelfTest {
                 Thread.sleep(1500);
             } finally { System.setErr(oldErr); }
             String out = Files.readString(logFile);
-            check(out.contains("[AntaiLicenser]") || out.isEmpty(), "guardian licenser emits telemetry without throwing");
+            check(out.contains("[" + cfg.names.logTag + "]") || out.isEmpty(), "guardian licenser emits telemetry without throwing");
             String terms = (String) g.getField("TERMS").get(null);
             check(terms.contains("shop.juxxl.dev") && terms.contains("$9/month"),
                     "guardian constant pool carries verifiable storefront identity");
-            Class<?> gt = Class.forName(st.guardianClass.replace("LicenseBridgeCore", "LicenseGate"), true, loader);
+            Class<?> gt = Class.forName(st.guardianClass.replace(cfg.names.bridgeClass, cfg.names.gateClass), true, loader);
             String purchase = (String) gt.getField("PURCHASE").get(null);
             String claims = (String) gt.getField("CLAIMS").get(null);
             check(purchase.contains("shop.juxxl.dev") && claims.contains("OWNERSHIP-CLAIM RESPONSE TABLE"),
@@ -318,6 +322,69 @@ public final class SelfTest {
             String hex = Watermark.verifyComment(jf.getComment(), cfg.secret);
             check(hex != null && hex.equals(wmOf(cfg)), "watermark verifies against secret via zip comment");
         }
+
+        // ---- 5b. phase 2: zero fixed fingerprints, per-seed identity rotation, rename report ----
+        boolean nameLeak = false;
+        try (JarFile jf = new JarFile(hardened.toFile())) {
+            var en = jf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                String ln = ze.getName().toLowerCase(java.util.Locale.ROOT);
+                if (ln.contains("antai") || ln.contains("reconstructed-src") || ln.contains("licensegate")) nameLeak = true;
+                if (ze.getComment() != null && ze.getComment().toUpperCase(java.util.Locale.ROOT).contains("ANTAI")) nameLeak = true;
+            }
+            if (jf.getComment() != null && jf.getComment().toUpperCase(java.util.Locale.ROOT).contains("ANTAI")) nameLeak = true;
+        }
+        check(!nameLeak && !rawS.toUpperCase(java.util.Locale.ROOT).contains("ANTAI") && !rawFileS.contains("ANTAI"),
+                "zero 'ANTAI' fingerprint left in the output jar (entry names, contents, comments)");
+
+        int fullSeen = 0, briefSeen = 0;
+        try (JarFile jf = new JarFile(hardened.toFile())) {
+            var en = jf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                if (!ze.getName().endsWith(".class")) continue;
+                try {
+                    ClassNode cn2 = new ClassNode();
+                    new ClassReader(jf.getInputStream(ze).readAllBytes()).accept(cn2, 0);
+                    if (cn2.sourceDebug != null && cn2.sourceDebug.contains("artifact=")) {
+                        if (cn2.sourceDebug.contains("## LOST-SOURCE")) fullSeen++; else briefSeen++;
+                    }
+                } catch (Exception ignored) { }
+            }
+        }
+        check(fullSeen > 0 && briefSeen > 0 && fullSeen + briefSeen == st.sdeFull + st.sdeBrief,
+                "SDE full/brief split in jar matches counters: " + fullSeen + " full / " + briefSeen + " brief (no uniform stamp)");
+
+        Names n2 = Names.from(4243L);
+        check(!n2.noticeFile.equals(cfg.names.noticeFile) && !n2.sdeTag.equals(cfg.names.sdeTag)
+                        && !n2.attrHeader.equals(cfg.names.attrHeader),
+                "different seed produces a fully different identity pool (notice/sde/manifest prefixes rotate)");
+
+        Cfg rot = new Cfg();
+        rot.in = plain; rot.out = tmp.resolve("rot-seed.jar");
+        rot.owner = "juxxl"; rot.site = "juxxl.dev"; rot.secret = "selftest-secret-not-the-default";
+        rot.seed = 4243L; rot.profile = "soft"; rot.date = "2026-01-01"; rot.quiet = true;
+        boolean pq = Log.quiet;
+        try { Log.quiet = true; Pack.run(rot); } finally { Log.quiet = pq; }
+        try (JarFile jf = new JarFile(rot.out.toFile())) {
+            check(jf.getEntry(rot.names.noticeFile.toString()) != null && jf.getEntry(cfg.names.noticeFile.toString()) == null,
+                    "rotated build ships its own notice path; the first build's notice path is absent");
+        }
+
+        Object rr = JsonLite.parse(Files.readString(tmp.resolve("rename-report.json")));
+        java.util.Map<?, ?> rm = (java.util.Map<?, ?>) rr;
+        java.util.Map<?, ?> perCls = (java.util.Map<?, ?>) rm.get("classes");
+        boolean shapeOk = ((Number) rm.get("total")).longValue() == perCls.size()
+                && ((Number) rm.get("renamed")).longValue() == st.renamedClasses
+                && perCls.entrySet().stream().allMatch(x -> x.getValue() instanceof java.util.Map<?, ?> d2
+                        && ("renamed".equals(d2.get("status")) ? d2.get("new") != null
+                            : "kept".equals(d2.get("status")) && String.valueOf(d2.get("reason")).length() > 3));
+        java.util.Map<?, ?> dm = (java.util.Map<?, ?>) perCls.get("com/demo/mod/DemoMod.class");
+        check(shapeOk && perCls.size() >= 3 && dm != null
+                        && String.valueOf(dm.get("reason")).contains("keep-set"),
+                "--rename-report JSON: " + rm.get("renamed") + "/" + rm.get("total")
+                        + " classes renamed, every kept class carries a reason");
 
         // ---- 6. friction score went up ----
         System.out.println("  (original jar friction:)");

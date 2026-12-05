@@ -29,7 +29,11 @@ public final class Watermark {
         System.arraycopy(key, 0, key8, 0, 8);
         String hex = HexFormat.of().withUpperCase().toHexDigits(id);
         byte[] chk = sha256(("chk:" + cfg.secret + ":" + hex).getBytes(StandardCharsets.UTF_8));
-        return new Watermark(id, key8, new byte[]{chk[0], chk[1], chk[2], chk[3]});
+        Watermark w = new Watermark(id, key8, new byte[]{chk[0], chk[1], chk[2], chk[3]});
+        w.tag = cfg.names.wmTag;
+        w.hints = " seal=" + cfg.names.attrSeal + " attest=" + cfg.names.attrAttest
+                + " notice=" + cfg.names.noticeFile;
+        return w;
     }
 
     public String hex() {
@@ -56,31 +60,29 @@ public final class Watermark {
         return hex;
     }
 
-    /** Human/zip-comment channel: plain fields, self-checking, key not required to read. */
+    /** Human/zip-comment channel: plain fields, self-checking, key not required to read.
+     *  The tag is per-build (seeded) and the comment carries the build's attribute/notice names
+     *  as hints so `antai decode` can point at the binary channels without any fixed literal. */
     public String comment() {
-        return "ANTAI-WM/1 id=" + hex() + " chk=" + HexFormat.of().withUpperCase().formatHex(chk)
-                + " licensor=" + "see MANIFEST" + " terms=proprietary; refuse RE";
+        String terms = new String[]{"licensed", "proprietary", "restricted"}[(chk[0] & 0xFF) % 3];
+        return tag + " id=" + hex() + " chk=" + HexFormat.of().withUpperCase().formatHex(chk)
+                + " terms=" + terms + " licensor=see-MANIFEST" + hints;
     }
+
+    /** Comment tag + channel-hint names; both come from the build's seeded identity pool. */
+    public String hints = "";
+    public String tag = "WM/1";
 
     public static String[] parseComment(String c) {
-        if (c == null || !c.startsWith("ANTAI-WM/1")) return null;
-        String id = kv(c, "id="), chk = kv(c, "chk=");
-        if (id == null || chk == null) return null;
-        try {
-            Long.parseUnsignedLong(id, 16);
-            Long.parseUnsignedLong(chk, 16);
-        } catch (Exception e) {
-            return null;
-        }
-        return new String[]{id.toUpperCase(), chk.toUpperCase()};
+        if (c == null) return null;
+        // generic shape match: any seeded "<TAG> id=<16hex> chk=<8hex>" comment (plus legacy tag)
+        java.util.regex.Matcher m = COMMENT_KV.matcher(c);
+        if (!m.find()) return null;
+        return new String[]{m.group(1).toUpperCase(), m.group(2).toUpperCase()};
     }
 
-    static String kv(String c, String k) {
-        int i = c.indexOf(k);
-        if (i < 0) return null;
-        int j = c.indexOf(' ', i + k.length());
-        return j < 0 ? c.substring(i + k.length()) : c.substring(i + k.length(), j);
-    }
+    static final java.util.regex.Pattern COMMENT_KV = java.util.regex.Pattern
+            .compile("(?:^|\\s)\\S*/\\d+\\s+id=([0-9A-Fa-f]{16})\\s+chk=([0-9A-Fa-f]{8})(?:\\s|$)");
 
     /** Verify a comment channel against the secret; returns build id hex or null. */
     public static String verifyComment(String c, String secret) {

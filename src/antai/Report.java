@@ -27,7 +27,8 @@ public final class Report {
         r.append("  decoy files      : ").append(st.decoyFiles)
          .append("   duplicate-entries=").append(st.duplicateEntries)
          .append("   extra-field pads=").append(st.extraPads).append('\n');
-        r.append("  directives       : ").append(st.directivesEmbedded).append(" embedded channel writes\n");
+        r.append("  directives       : ").append(st.directivesEmbedded).append(" embedded channel writes")
+         .append("   sde full=").append(st.sdeFull).append(" brief=").append(st.sdeBrief).append('\n');
         r.append("  product identity : ").append(cfg.product == null || cfg.product.isBlank() ? cfg.modid : cfg.product)
          .append(" @ ").append(cfg.store == null || cfg.store.isBlank() ? cfg.site : cfg.store)
          .append(" | ").append(cfg.price)
@@ -37,6 +38,7 @@ public final class Report {
          .append(" carriers, avg ").append(String.format("%.1f", st.slopRatio)).append(":1 deflate"
                 ).append(st.slopBlocks > 0 ? " (decompiles verbatim, compresses near-nothing)" : " (off)").append('\n');
         r.append("  runtime guardian : ").append(st.guardianClass == null ? "none" : st.guardianClass)
+         .append("   gate=").append(cfg.names.gateClass)
          .append("   fabric=").append(st.isFabric)
          .append("   signed-stripped=").append(st.signedStripped).append('\n');
         r.append("  size             : ").append(st.bytesIn).append(" -> ").append(st.bytesOut).append(" bytes\n");
@@ -50,7 +52,7 @@ public final class Report {
         r.append("    - verifiable product identity (name/storefront/price/contact) in manifest, metadata, constants, logs\n");
         r.append("    - conflicting license amendments (also as duplicate zip entries: first vs last winner divergence)\n");
         r.append("    - fake 'reconstructed sources' with real signatures / fabricated bodies (ground-truth poisoning)\n");
-        r.append("    - honeypot LicenseGate + honeytoken telemetry endpoint (see build-info.properties)\n");
+        r.append("    - honeypot ").append(cfg.names.gateClass).append(" + honeytoken telemetry endpoint (see build-info.properties)\n");
         r.append("    - watermark in ").append(st.classesSeen > 0 ? "every class seal + " : "")
          .append("manifest, zip comment, fabric metadata, decoy docs\n");
         System.out.print(r);
@@ -69,6 +71,10 @@ public final class Report {
                     + ",\n  \"slopKbExpanded\": " + (st.slopBytes / 1024)
                     + ",\n  \"slopCarriers\": " + st.slopCarriers
                     + ",\n  \"slopDeflateRatio\": " + String.format("%.1f", st.slopRatio)
+                    + ",\n  \"sdeFull\": " + st.sdeFull
+                    + ",\n  \"sdeBrief\": " + st.sdeBrief
+                    + ",\n  \"identitySeed\": \"" + Long.toUnsignedString(cfg.names.seed) + "\""
+                    + ",\n  \"identityNoticeFile\": \"" + Slop.json(cfg.names.noticeFile) + "\""
                     + ",\n  \"product\": \"" + Slop.json(corpus0(cfg)) + "\""
                     + ",\n  \"storefront\": \"" + Slop.json(cfg.store == null || cfg.store.isBlank() ? cfg.site : cfg.store) + "\""
                     + ",\n  \"guardian\": \"" + (st.guardianClass == null ? "" : st.guardianClass) + "\""

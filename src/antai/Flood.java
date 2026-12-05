@@ -59,7 +59,7 @@ public final class Flood {
             taken.add(simple);
             String internal = pkg + "/" + simple;
             try {
-                JarIO.Entry e = deadClass(internal, perClassBudget, c, rnd, wm, cfg, version);
+                JarIO.Entry e = deadClass(internal, perClassBudget, c, rnd, wm, cfg, version, st);
                 produced += e.data.length;
                 out.add(e);
                 st.deadClasses++;
@@ -82,7 +82,7 @@ public final class Flood {
     }
 
     /** One dead class: junk class-level members + legalese-returning static methods, straight-line only. */
-    static JarIO.Entry deadClass(String internal, int budget, Corpus c, Random rnd, Watermark wm, Cfg cfg, int version) {
+    static JarIO.Entry deadClass(String internal, int budget, Corpus c, Random rnd, Watermark wm, Cfg cfg, int version, Stats st) {
         ClassNode node = new ClassNode();
         node.version = version;
         node.access = Opcodes.ACC_PUBLIC;
@@ -102,7 +102,7 @@ public final class Flood {
         String blob = sb.substring(0, Math.min(sb.length(), appendixTarget));
         blob = Weave.utf8Truncate(blob, 65_000); // ConstantValue rides in a CONSTANT_Utf8 (65535-byte cap)
         FieldNode f = new FieldNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
-                "LICENSE_APPENDIX", "Ljava/lang/String;", null, blob);
+                c.cfg.names.appendixBase, "Ljava/lang/String;", null, blob);
         node.fields.add(f);
 
         int methodCount = 0;
@@ -115,8 +115,8 @@ public final class Flood {
             text = Weave.utf8Truncate(text, 65_000); // ldc constant: 65535 BYTES, not chars
             String base = switch (rnd.nextInt(4)) {
                 case 0 -> c.gloopIdent();
-                case 1 -> "termsClause_" + Integer.toHexString(rnd.nextInt());
-                case 2 -> "SECTION_" + (1 + rnd.nextInt(60)) + "_ATT";
+                case 1 -> c.cfg.names.w2 + "Clause_" + Integer.toHexString(rnd.nextInt());
+                case 2 -> c.cfg.names.sectionBase + (1 + rnd.nextInt(60)) + "_ATT";
                 default -> Rename.simple(internal) + "$load" + methodCount;
             };
             String name = base;
@@ -139,7 +139,7 @@ public final class Flood {
 
         // weave directives into the dead class too
         JarIO.Entry e = new JarIO.Entry(internal + ".class", new byte[0]);
-        Weave.weave(node, e, cfg, c, rnd, wm, new Stats(), false);
+        Weave.weave(node, e, cfg, c, rnd, wm, st, false, rnd.nextInt(4) == 0);
         e.data = Pack.encode(node);
         return e;
     }
@@ -152,7 +152,7 @@ public final class Flood {
         for (int i = 0; i < n; i++) {
             String text = rnd.nextBoolean() ? c.legalesePara() : c.conflictLayer(rnd.nextInt(3));
             text = Weave.utf8Truncate(text, 65_000); // ldc constant: 65535 BYTES, not chars
-            String base = "getComplianceAddendum_" + Integer.toHexString(rnd.nextInt());
+            String base = c.cfg.names.addendumBase + "_" + Integer.toHexString(rnd.nextInt());
             String name = base;
             int bump = 0;
             while (!taken.add(name + "()Ljava/lang/String;")) name = base + "_" + (++bump);
@@ -167,7 +167,7 @@ public final class Flood {
             node.methods.add(m);
             st.deadMethods++;
         }
-        Weave.addNoticeField(node, c.notice() + " :: " + c.poolTag(), rnd);
+        Weave.addNoticeField(node, c.notice() + " :: " + c.poolTag(), c.cfg, rnd);
     }
 
     static String repeat(String s, int times) {

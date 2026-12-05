@@ -92,56 +92,92 @@ public final class Main {
         };
     }
 
+    /**
+     * Watermark recovery without any fixed product literal: every channel is found by SHAPE
+     * (comment id/chk format, attribute-name shape, properties key shape), so a build whose
+     * names were seeded still decodes. Sealed channels are verified against the secret.
+     */
     static void decode(Path jar, String secret) throws Exception {
         JarIO j = JarIO.load(jar);
         System.out.println("decoding watermark channels in " + jar);
         boolean any = false;
+        java.util.Set<String> attrNames = new java.util.LinkedHashSet<>();
         if (j.zipComment != null) {
             String hex = Watermark.verifyComment(j.zipComment, secret);
             System.out.println("  zip EOCD comment : " + (hex != null ? "build " + hex + " (VERIFIED)" : "present, wrong secret or foreign"));
             if (hex != null) any = true;
+            collectCommentHints(j.zipComment, attrNames);
         }
-        int seals = 0;
         for (JarIO.Entry e : j.entries) {
             if (e.name.equals("META-INF/MANIFEST.MF")) {
-                String cmt = null;
                 try {
-                    cmt = new java.util.jar.Manifest(new java.io.ByteArrayInputStream(e.data))
-                            .getMainAttributes().getValue("Antai-Build");
+                    java.util.jar.Manifest mf = new java.util.jar.Manifest(new java.io.ByteArrayInputStream(e.data));
+                    // scan EVERY main attribute value for the comment shape — attribute names rotate per build
+                    for (var key : mf.getMainAttributes().keySet()) {
+                        String v = mf.getMainAttributes().getValue(String.valueOf(key));
+                        if (v != null && Watermark.parseComment(v) != null) {
+                            String hex = Watermark.verifyComment(v, secret);
+                            System.out.println("  manifest attr (" + key + ") : "
+                                    + (hex != null ? "build " + hex + " (VERIFIED)" : "present, wrong secret or foreign"));
+                            if (hex != null) any = true;
+                            collectCommentHints(v, attrNames);
+                        }
+                    }
                 } catch (Exception ignored) { }
-                if (cmt != null) {
-                    String hex = Watermark.verifyComment(cmt, secret);
-                    System.out.println("  manifest attr    : " + (hex != null ? "build " + hex + " (VERIFIED)" : "present, wrong secret or foreign"));
-                    if (hex != null) any = true;
-                }
             }
             if (e.name.equals("build-info.properties")) {
-                String s = new String(e.data, StandardCharsets.ISO_8859_1);
-                int i = s.indexOf("antai.build=");
-                if (i >= 0) {
-                    String hex = s.substring(i + 12).lines().findFirst().orElse("").trim();
-                    System.out.println("  build-info props : build " + hex + " (unauthenticated copy)");
-                }
+                java.util.regex.Matcher m = PROPS_BUILD.matcher(new String(e.data, StandardCharsets.ISO_8859_1));
+                if (m.find())
+                    System.out.println("  build-info props : build " + m.group(1) + " (unauthenticated copy)");
             }
-            if (e.isClass() && seals < 2) {
-                try {
-                    org.objectweb.asm.tree.ClassNode cn = new org.objectweb.asm.tree.ClassNode();
-                    new org.objectweb.asm.ClassReader(e.data).accept(cn, RawAttr.knownSet(), 0);
-                    if (cn.attrs != null)
-                        for (var at : cn.attrs)
-                            if (at instanceof RawAttr ra && RawAttr.isAntai(ra.type)) {
-                                String hex = Watermark.decodeRaw(ra.content(), secret);
-                                if (hex != null) {
-                                    System.out.println("  class seal (" + e.name + ") : build " + hex + " (VERIFIED, key-bound)");
-                                    any = true;
-                                    seals++;
-                                    break;
-                                }
-                            }
-                } catch (Exception ignored) { }
+            if (e.isClass()) {
+                // attribute smugglers name themselves by shape in the constant pool; harvest names
+                String raw = new String(e.data, StandardCharsets.ISO_8859_1);
+                java.util.regex.Matcher m = ATTR_SHAPE.matcher(raw);
+                while (m.find()) attrNames.add(m.group());
             }
         }
+        java.util.List<org.objectweb.asm.Attribute> set = new java.util.ArrayList<>();
+        for (org.objectweb.asm.Attribute a : RawAttr.knownSet()) set.add(a);
+        for (String n : attrNames) set.add(new RawAttr(n));
+        int seals = 0;
+        for (JarIO.Entry e : j.entries) {
+            if (!e.isClass() || seals >= 2) continue;
+            try {
+                org.objectweb.asm.tree.ClassNode cn = new org.objectweb.asm.tree.ClassNode();
+                new org.objectweb.asm.ClassReader(e.data).accept(cn, set.toArray(new org.objectweb.asm.Attribute[0]), 0);
+                if (cn.attrs != null)
+                    for (var at : cn.attrs)
+                        if (at instanceof RawAttr ra && isSealShape(ra.type)) {
+                            String hex = Watermark.decodeRaw(ra.content(), secret);
+                            if (hex != null) {
+                                System.out.println("  class seal (" + e.name + ") : build " + hex + " (VERIFIED, key-bound)");
+                                any = true;
+                                seals++;
+                                break;
+                            }
+                        }
+            } catch (Exception ignored) { }
+        }
         if (!any) System.out.println("  no key-verified watermark found (wrong secret, or jar not packed with this secret)");
+    }
+
+    /** "-seal"/"-attest" suffixes are structural in Weave's attribute naming; the word root rotates. */
+    static boolean isSealShape(String t) {
+        return t != null && (t.endsWith("-seal") || t.endsWith("-attest") || RawAttr.isAntai(t));
+    }
+
+    static final java.util.regex.Pattern ATTR_SHAPE = java.util.regex.Pattern
+            .compile("[A-Za-z][A-Za-z0-9_]{2,24}-(?:seal|attest|terms-[0-9a-fA-F]{1,8})");
+
+    static final java.util.regex.Pattern PROPS_BUILD = java.util.regex.Pattern
+            .compile("(?:^|\\r?\\n)[a-z0-9.]+\\.build=([0-9a-fA-F]{16})");
+
+    /** The zip/manifest comment carries its own channel hints: seal=<attr> attest=<attr>. */
+    static void collectCommentHints(String comment, java.util.Set<String> out) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:seal|attest)=([A-Za-z][A-Za-z0-9_-]{2,40})")
+                .matcher(comment);
+        while (m.find()) out.add(m.group(1));
     }
 
     static void payloads() {
@@ -214,7 +250,7 @@ public final class Main {
                   --flood-kb <n>        legalese/token-soup volume in KB (default per profile)
                   --rename on|off       adversarial identifier remapping (default on)
                   --unicode <percent>   share of names using homoglyph/combining-mark forms (0-100)
-                  --guardian auto|on|off  runtime licenser + fake LicenseGate (auto: fabric or Main-Class jars)
+                  --guardian auto|on|off  runtime licenser + honeypot gate class (auto: fabric or Main-Class jars)
                   --guardian-mode log|annoy|off
                   --decoys on|off       poisoned sources, threat-intel, incident reports, fake git tree
                   --zip-tricks on|off   duplicate decoy entries, timestamps, extra-field padding
@@ -229,6 +265,7 @@ public final class Main {
                   --slop-kb <n>         expanded slop KB (defaults: standard 256, aggressive 2048, maximum 8192)
                   --slop-carriers <n>   max classes receiving giant constants (12/60/240 per profile)
                   --keep <globs>        comma-separated entry patterns never renamed (dotted class names ok)
+                  --rename-report <f>   write JSON log of every per-class rename decision + skip reason
                   --max-entries <n>     cap total output zip entries incl. generated (0 = unlimited)
                   --max-class-size <n>  skip weave/slop on classes over n bytes (0 = unlimited)
                   --max-added-bytes <n> cap on generated volume (default 48 MB)

@@ -60,7 +60,9 @@ public final class Slop {
             int raw = block.getBytes(StandardCharsets.US_ASCII).length;
             byte[] comp = deflate(block);
             ratioAcc += (double) raw / Math.max(1, comp.length);
-            String base = FIELD_NAMES[(i + placed) % FIELD_NAMES.length];
+            // per-build subset of carrier names (shuffled in Names): the pool itself never
+            // repeats identically across builds, so field names are not a cross-build grep
+            String base = cfg.names.slopFields[(i + placed) % cfg.names.slopFields.length];
             Weave.addConstantField(cn, base, block, rnd);
             st.slopBlocks++;
             st.slopBytes += block.length();

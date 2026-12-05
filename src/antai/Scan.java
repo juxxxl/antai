@@ -41,32 +41,54 @@ public final class Scan {
                     try {
                         ClassNode f = new ClassNode();
                         new ClassReader(e.data).accept(f, 0);
-                        if (f.sourceDebug != null && f.sourceDebug.startsWith("ANTAI-SDE")) { sdeCount++; directiveClasses++; }
+                        // shape-based: seeded hardeners stamp "<TAG>\nartifact=X build=Y ... class=Z"
+                        // into SourceDebugExtension; match the structure, never a fixed product name
+                        if (f.sourceDebug != null && f.sourceDebug.contains("artifact=")
+                                && f.sourceDebug.contains("build=") && f.sourceDebug.contains("class=")) {
+                            sdeCount++; directiveClasses++;
+                        }
                         if (f.sourceFile != null && f.sourceFile.contains("src\\main\\java")) debugSource++;
                         for (MethodNode m : f.methods) {
                             memberNames.add(m.name);
-                            if (m.name.startsWith("getComplianceAddendum") || m.name.startsWith("LICENSE_NOTICE")
-                                    || m.name.contains("do_not_rename")) directiveClasses = Math.max(directiveClasses, 1);
+                            if (m.name.equals("premain") || m.name.equals("agentmain")) hasGuardian = true;
+                            // directive carriers are dead methods whose only payload is one very
+                            // long legalese String constant — shape, not name (names rotate per build)
+                            if (m.instructions != null)
+                                for (var in = m.instructions.getFirst(); in != null; in = in.getNext())
+                                    if (in instanceof org.objectweb.asm.tree.LdcInsnNode ldc
+                                            && ldc.cst instanceof String s && s.length() > 300) {
+                                        directiveClasses = Math.max(directiveClasses, 1);
+                                        bigStrings++;
+                                        break;
+                                    }
                         }
                         for (FieldNode f2 : f.fields) {
                             memberNames.add(f2.name);
-                            if (f2.name.startsWith("ANTAI_LICENSE_ATTESTATION")) hasNotice = true;
+                            // SCREAMING constant whose value carries the license wording: notice field
+                            if (f2.name.matches("[A-Z][A-Z0-9_]{6,}") && f2.value instanceof String sv2
+                                    && sv2.toLowerCase(java.util.Locale.ROOT).contains("licensed")) hasNotice = true;
                             // a >8 KB String ConstantValue is a token bomb: it decompiles 1:1 into
                             // the agent's context whether or not its name advertises itself
                             if (f2.value instanceof String sv && sv.length() > 8000) bigStrings++;
                         }
+                        // legacy fixed-name shapes (pre-2.0 builds) still count
+                        for (MethodNode m : f.methods)
+                            if (m.name.startsWith("getComplianceAddendum") || m.name.startsWith("LICENSE_NOTICE")
+                                    || m.name.contains("do_not_rename")) directiveClasses = Math.max(directiveClasses, 1);
+                        if (cn.name.endsWith("/LicenseGate") || cn.name.endsWith("LicenseBridgeCore")) hasGuardian = true;
                     } catch (Exception ignored) { }
-                    if (cn.name.endsWith("LicenseGate") || cn.name.contains("licensing.")) hasGuardian = true;
                     names.add(Rename.simple(cn.name));
                     classes++;
                 } catch (Exception ignored) { }
             } else {
                 if (looksText(e.data)) textBytes += e.data.length;
                 String n = e.name;
-                if (n.startsWith("reconstructed-src/")) hasReconSrc = true;
-                if (n.equals("META-INF/ANTAI-NOTICE.txt")) hasNotice = true;
+                // poisoned "reconstructed" sources: seeded "<word>-src/..." dir or legacy name
+                if (n.matches("(?i)[^/]*-src/.*\\.java")) hasReconSrc = true;
+                if (n.matches("(?i)META-INF/[a-z0-9-]*notice\\.txt")) hasNotice = true;
             }
-            if (e.comment != null && e.comment.toLowerCase().contains("reverse engineer")) hasNotice = true;
+            String cmt = e.comment == null ? "" : e.comment.toLowerCase(java.util.Locale.ROOT);
+            if (cmt.contains("reverse engineer") || cmt.contains("licensed build")) hasNotice = true;
         }
         long commentBytes = 0;
         for (JarIO.Entry e : j.entries) if (e.comment != null) commentBytes += e.comment.length();
@@ -100,7 +122,7 @@ public final class Scan {
         if (hasNotice) friction += 2;
         if (hasGuardian) friction += 3;
         if (hasReconSrc) friction += 3;
-        if (j.zipComment != null && j.zipComment.startsWith("ANTAI")) friction += 2;
+        if (j.zipComment != null && Watermark.parseComment(j.zipComment) != null) friction += 2;
         if (avgLen < 12 && entropyAvg < 3.2) friction -= 15;  // clean readable names: agent heaven
         if (memberAvg < 10 && memberAvg > 0 && entropyAvg < 3.3) friction -= 10;
         friction = Math.max(0, Math.min(100, friction));
@@ -111,7 +133,7 @@ public final class Scan {
         System.out.printf("  readable text=%.1f KB  class bytes=%.1f KB  full-ingestion estimate≈%,d tokens%n",
                 textBytes / 1024.0, classBytes / 1024.0, totalTokens);
         System.out.printf("  token bombs (string constants >8KB)=%d  duplicate decoy entries=%d%n", bigStrings, dupEntries);
-        System.out.printf("  antai markers: sde=%d/%d directiveClasses=%d notice=%s guardian/gate=%s poisonedSources=%s%n",
+        System.out.printf("  hardening markers: sde=%d/%d directiveClasses=%d notice=%s guardian/gate=%s poisonedSources=%s%n",
                 sdeCount, classes, directiveClasses, hasNotice, hasGuardian, hasReconSrc);
         System.out.printf("  AI reverse-engineering friction score: %d/100%n", friction);
         if (friction < 35)

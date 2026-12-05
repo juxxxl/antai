@@ -36,6 +36,8 @@ public class Cfg {
     public String date = LocalDate.now().toString();
     public String modid = "protected-artifact";
     public Long seed;              // null -> derived from config+time; set for reproducible builds
+    /** Seeded identity pool (all per-build fingerprint names). Rebuilt by finish(); never null. */
+    public Names names = Names.from(0L);
     public String profile = "standard";
     public int floodClasses = 10;      // number of dead classes to synthesize
     public int floodKb = 250;          // total legalese/token-soup bytes spread across classes
@@ -65,6 +67,7 @@ public class Cfg {
     public int maxEntries = 0;           // cap total zip entries incl. generated (0 = unlimited)
     public int maxClassSize = 0;         // skip weave/slop on classes above N compressed bytes (0 = unlimited)
     public Path report;
+    public Path renameReport;      // --rename-report <file.json>: why each class was renamed or skipped
     public boolean quiet;
     public final List<String> keep = new ArrayList<>();
     public long maxAddedBytes = 48L * 1024 * 1024; // safety cap on generated volume
@@ -165,6 +168,10 @@ public class Cfg {
         if (maxClassSize < 0) throw new IllegalArgumentException("maxclasssize must be >= 0");
         if (maxAddedBytes <= 0) throw new IllegalArgumentException("max-added-bytes must be > 0");
         if (seed != null && seed < 0) throw new IllegalArgumentException("seed must be an unsigned 64-bit value");
+        // identity pool follows the seed; with no explicit seed it is derived from the config's
+        // identity fields, so every distinct configuration ships a distinct name pool
+        long eff = (seed != null) ? seed : (long) seedMaterial();
+        names = Names.from(eff);
         if (beacon != null) {
             beacon = beacon.trim();
             if (beacon.isEmpty()) beacon = null;
@@ -183,6 +190,12 @@ public class Cfg {
     static String nz(String v, String key) {
         if (v == null || v.trim().isEmpty()) throw new IllegalArgumentException(key + " must not be blank");
         return v.trim();
+    }
+
+    /** Deterministic material for deriving the name pool when no --seed was given. */
+    int seedMaterial() {
+        return java.util.Objects.hash(owner, site, license, modid, date, profile, secret, beacon,
+                slopKb, slopCarriers, floodClasses, floodKb);
     }
 
     // ------------------------------------------------------------------ input parsing
@@ -232,6 +245,7 @@ public class Cfg {
             case "maxaddedbytes" -> maxAddedBytes = Long.parseLong(str(k, v));
             case "keep" -> { for (String g : str(k, v).split(",")) if (!g.isBlank()) keep.add(g.trim()); }
             case "report" -> report = Path.of(str(k, v));
+            case "renamereport" -> renameReport = Path.of(str(k, v));
             case "quiet" -> quiet = v == null || bool(k, v, true);
             default -> throw new IllegalArgumentException("unknown option: " + key
                     + " (see `antai help`; config keys accept e.g. website, flood, norename, maxentries, maxclasssize)");

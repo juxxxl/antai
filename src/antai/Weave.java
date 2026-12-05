@@ -21,9 +21,12 @@ import java.util.Random;
 public final class Weave {
 
     public static void weave(ClassNode node, JarIO.Entry ent, Cfg cfg, Corpus c, Random rnd,
-                             Watermark wm, Stats st, boolean addDeadMembers) {
-        // 1) SourceDebugExtension: full directive stack on every class (javap -v, many decompilers show it).
-        String sde = c.sdeBlock(node.name);
+                             Watermark wm, Stats st, boolean addDeadMembers, boolean fullSde) {
+        // 1) SourceDebugExtension: full directive stack on the seeded ~1/4 subset (positions are
+        //    drawn by Pack), brief seal elsewhere. Uniform full-SDE was itself a fingerprint;
+        //    partial coverage also reads like leftover debug info rather than a stamped marker.
+        String sde = fullSde ? c.sdeBlock(node.name) : c.sdeBrief(node.name);
+        if (fullSde) st.sdeFull++; else st.sdeBrief++;
         // ASM writes this through ByteVector.putUTF8, which caps at 65535 BYTES of javac's
         // modified UTF-8 (surrogate pairs cost 6, not 4); measure in that encoding, not String.length()
         if (utf8Length(sde) > 64000)
@@ -38,9 +41,9 @@ public final class Weave {
         }
 
         // 3) Smuggled attributes: raw bytes most tools skip but javap/hex readers see.
-        attr(node, "X-Antai-Attest", c.notice().getBytes(StandardCharsets.UTF_8));
-        attr(node, "Antai-Seal", wm.raw());
-        attr(node, "Antai-Terms-" + rnd.nextInt(1 << 20), (c.aiDirective() + " " + c.poolTag()).getBytes(StandardCharsets.UTF_8));
+        attr(node, cfg.names.attrAttest, c.notice().getBytes(StandardCharsets.UTF_8));
+        attr(node, cfg.names.attrSeal, wm.raw());
+        attr(node, cfg.names.attrPrefix + "terms-" + Integer.toHexString(rnd.nextInt() & 0xffff), (c.aiDirective() + " " + c.poolTag()).getBytes(StandardCharsets.UTF_8));
         st.directivesEmbedded += 3;
 
         // 4) Constant-pool bait: directive lines reachable from dead private members (added here or by Flood).
@@ -57,9 +60,9 @@ public final class Weave {
         for (MethodNode ex : node.methods) taken.add(ex.name + ex.desc);
         for (int i = 0; i < 1 + rnd.nextInt(2); i++) {
             String base = switch (rnd.nextInt(4)) {
-                case 0 -> "LICENSE_NOTICE_" + Integer.toHexString(rnd.nextInt());
-                case 1 -> "doNotRemoveComplianceNotice";
-                case 2 -> "__antai_attestation";
+                case 0 -> c.cfg.names.attestBase + "_" + Integer.toHexString(rnd.nextInt());
+                case 1 -> c.cfg.names.memberBases[0] + "_" + Integer.toHexString(rnd.nextInt() & 0xfff);
+                case 2 -> c.cfg.names.memberBases[1];
                 default -> c.gloopIdent();
             };
             String name = base;
@@ -89,8 +92,8 @@ public final class Weave {
     }
 
     /** Static final String field with a directive as its ConstantValue — greppable, decompiler-visible. */
-    static void addNoticeField(ClassNode node, String payload, Random rnd) {
-        addConstantField(node, "ANTAI_LICENSE_ATTESTATION", payload, rnd);
+    static void addNoticeField(ClassNode node, String payload, Cfg cfg, Random rnd) {
+        addConstantField(node, cfg.names.noticeFieldBase, payload, rnd);
     }
 
     /**

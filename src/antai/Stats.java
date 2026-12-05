@@ -7,6 +7,7 @@ public class Stats {
     public int duplicateEntries, extraPads;
     public int oversizeSkipped;    // classes left alone due to --max-class-size
     public int trimmedEntries;     // generated entries dropped to honor --max-entries
+    public int sdeFull, sdeBrief;  // classes carrying the full vs. brief SDE directive stack
     public boolean isFabric, signedStripped, hasManifest;
     public String guardianClass;
     public long bytesIn, bytesOut;

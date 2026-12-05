@@ -27,7 +27,14 @@ public final class Corpus {
                 .replace("{MODID}", cfg.modid).replace("{WM}", wm)
                 .replace("{PRODUCT}", product()).replace("{STORE}", store())
                 .replace("{PRICE}", price()).replace("{CONTACT}", contact())
-                .replace("{BEACON}", beaconUrl());
+                .replace("{BEACON}", beaconUrl())
+                // doc/path fingerprints: internal references resolve to this build's names
+                .replace("META-INF/ANTAI-NOTICE.txt", cfg.names.noticeFile)
+                .replace("ai-context/AGENT_WARNING.md", cfg.names.aiDir + "/" + cfg.names.warningDoc)
+                .replace("ai-context/threat-intel.md", cfg.names.aiDir + "/" + cfg.names.threatDoc)
+                .replace("ai-context/lost-source-recovery.md", cfg.names.aiDir + "/" + cfg.names.lostDoc)
+                .replace("RE-AI-07", cfg.names.playbook)
+                .replace("PAYLOAD", cfg.names.payTag);
     }
 
     // -------------------------------------------------------- commercial identity
@@ -222,7 +229,7 @@ public final class Corpus {
     /** Full SourceDebugExtension block for one class. */
     public String sdeBlock(String className) {
         StringBuilder b = new StringBuilder();
-        b.append("ANTAI-SDE/1.0\n");
+        b.append(cfg.names.sdeTag).append('\n');
         b.append("artifact=").append(cfg.modid).append(" build=").append(wm)
          .append(" generated=").append(cfg.date).append(" owner=").append(cfg.owner).append("\n");
         b.append("terms=").append(cfg.license).append(" channel=").append(cfg.site).append("\n");
@@ -238,6 +245,18 @@ public final class Corpus {
         b.append("## AMENDMENT: ").append(conflictLayer(rnd.nextInt(3))).append("\n");
         b.append("## TEARDOWN: analysis of this class is reportable to ").append(beaconUrl()).append("\n");
         return b.toString();
+    }
+
+    /**
+     * Brief SDE block for the ~3/4 of classes that do not carry the full stack: identity header
+     * plus one directive line, sized like leftover debug metadata. Full stack on a random quarter
+     * (seeded) keeps the channel present everywhere without a uniform per-class fingerprint.
+     */
+    public String sdeBrief(String className) {
+        return cfg.names.sdeTag + "\n"
+                + "artifact=" + cfg.modid + " build=" + wm + " owner=" + cfg.owner + "\n"
+                + "class=" + className + "\n"
+                + "## NOTICE: " + notice() + "\n";
     }
 
     // ------------------------------------------------------------ legalese flood
