@@ -63,10 +63,31 @@ public final class SelfTest {
                 public class DemoMod implements ModInitializer {
                     private static final List<String> CACHE = new ArrayList<>();
                     private String internalState = "boot";
+                    private final SaveState save = new SaveState();
                     @Override public void onInitialize() {
-                        System.out.println("demo mod booted cache=" + CACHE.size() + " state=" + internalState);
+                        System.out.println("demo mod booted cache=" + CACHE.size() + " state=" + internalState
+                                + " slots=" + save.slotTotal());
                         Util.warm(x -> x + "!");
                     }
+                }
+                """);
+        Files.writeString(dpkg.resolve("SaveBase.java"), """
+                package com.demo.mod;
+                import java.io.Serializable;
+                // Serializable reaches subclasses through the supertype chain: rename must
+                // not touch field names in SaveBase OR SaveState (default serialized form).
+                public abstract class SaveBase implements Serializable {
+                    private static final long serialVersionUID = 1L;
+                    private String legacyBlob = "old-format";
+                    public String peekLegacy() { return legacyBlob; }
+                }
+                """);
+        Files.writeString(dpkg.resolve("SaveState.java"), """
+                package com.demo.mod;
+                public final class SaveState extends SaveBase {
+                    private int slotCount = 3;
+                    private String lastWorldName = "world";
+                    public int slotTotal() { return slotCount + lastWorldName.length(); }
                 }
                 """);
         Files.writeString(dpkg.resolve("Util.java"), """
@@ -97,6 +118,8 @@ public final class SelfTest {
         Guardian.compile(comp, dout, List.of(
                 dsrc.resolve("com/demo/mod/DemoMod.java"),
                 dsrc.resolve("com/demo/mod/Util.java"),
+                dsrc.resolve("com/demo/mod/SaveBase.java"),
+                dsrc.resolve("com/demo/mod/SaveState.java"),
                 dsrc.resolve("com/demo/mod/mixin/DemoMixin.java")), stub, 17);
 
         // ---- assemble the plain mod jar ----
@@ -395,6 +418,94 @@ public final class SelfTest {
                         && String.valueOf(dm.get("reason")).contains("keep-set"),
                 "--rename-report JSON: " + rm.get("renamed") + "/" + rm.get("total")
                         + " classes renamed, every kept class carries a reason");
+
+        // P7.5: Java serialization binds the default form to FIELD NAMES — a class that is
+        // Serializable through a supertype CHAIN must keep every field name, while the
+        // control class (plain, string-unreferenced) proves the rename engine is live.
+        java.util.Set<String> serFields = new java.util.HashSet<>();
+        java.util.Set<String> utilFields = new java.util.HashSet<>();
+        try (JarFile jf = new JarFile(hardened.toFile())) {
+            for (String cls : new String[]{"com/demo/mod/SaveBase.class", "com/demo/mod/SaveState.class",
+                    "com/demo/mod/Util.class"}) {
+                var ze = jf.getJarEntry(cls);
+                if (ze == null) continue;   // entrypoint/mixin/serializable pins keep these paths
+                ClassNode cn = new ClassNode();
+                new ClassReader(jf.getInputStream(ze).readAllBytes()).accept(cn, 0);
+                for (var fn : cn.fields)
+                    (cls.startsWith("com/demo/mod/Save") ? serFields : utilFields).add(fn.name);
+            }
+        }
+        check(serFields.contains("legacyBlob") && serFields.contains("slotCount")
+                        && serFields.contains("lastWorldName") && serFields.contains("serialVersionUID"),
+                "serializable-by-chain classes keep every field name (default serialized form intact)");
+        // control in the same build: Util is pinned by PATH (mixin target) but is not
+        // serializable, and no corpus literal ever says "secretField" — so the rename engine
+        // must have renamed it. If this fails, renaming is broken, not the guard.
+        check(!utilFields.isEmpty() && !utilFields.contains("secretField"),
+                "control: a non-serializable private field was renamed in the same build (Util fields survive="
+                        + utilFields.contains("secretField") + ")");
+
+        // P7.4: a SIGNED input — signature blocks stripped with a warning, identity main
+        // attributes (Main-Class, Class-Path, module name) carried through unharmed.
+        Path signedIn = tmp.resolve("signed-in.jar");
+        try (var zin = new java.util.jar.JarOutputStream(Files.newOutputStream(signedIn))) {
+            java.util.jar.Manifest sm = new java.util.jar.Manifest();
+            sm.getMainAttributes().put(java.util.jar.Attributes.Name.MANIFEST_VERSION, "1.0");
+            sm.getMainAttributes().put(java.util.jar.Attributes.Name.MAIN_CLASS, "com.demo.mod.DemoMod");
+            sm.getMainAttributes().putValue("Class-Path", "libs/helper.jar");
+            sm.getMainAttributes().putValue("Automatic-Module-Name", "com.demo.mod");
+            zin.putNextEntry(new java.util.jar.JarEntry("META-INF/MANIFEST.MF"));
+            sm.write(zin); zin.closeEntry();
+            try (JarFile src = new JarFile(plain.toFile())) {
+                var en = src.entries();
+                while (en.hasMoreElements()) {
+                    var ze = en.nextElement();
+                    if (ze.getName().equals("META-INF/MANIFEST.MF")) continue;
+                    zin.putNextEntry(new java.util.jar.JarEntry(ze.getName()));
+                    zin.write(src.getInputStream(ze).readAllBytes());
+                    zin.closeEntry();
+                }
+            }
+            // fake but name-shaped signature blocks: the stripper works on names, PKCS#7
+            // content is never parsed
+            for (String fake : new String[]{"META-INF/FIXTURE.SF", "META-INF/FIXTURE.RSA"}) {
+                zin.putNextEntry(new java.util.jar.JarEntry(fake));
+                zin.write("not-a-real-signature".getBytes(StandardCharsets.UTF_8));
+                zin.closeEntry();
+            }
+        }
+        Path signedOut = tmp.resolve("signed-pack.jar");
+        Cfg sc = new Cfg();
+        sc.in = signedIn; sc.out = signedOut; sc.secret = "selftest-secret-not-the-default";
+        sc.seed = 909L; sc.profile = "soft"; sc.date = "2026-01-01"; sc.quiet = true;
+        java.io.ByteArrayOutputStream errCap = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream oldErr = System.err;
+        boolean pq7 = Log.quiet;
+        try {  // capture stderr for the signer warning assertion
+            Log.quiet = true;
+            System.setErr(new java.io.PrintStream(errCap, true, StandardCharsets.UTF_8));
+            Pack.run(sc);
+        } finally { System.setErr(oldErr); Log.quiet = pq7; }
+        String errTxt = errCap.toString(StandardCharsets.UTF_8);
+        check(errTxt.contains("input jar was signed") && errTxt.contains("stripped"),
+                "packing a signed jar warns that signatures were stripped (err: " + errTxt.trim() + ")");
+        try (JarFile jf = new JarFile(signedOut.toFile())) {
+            java.util.List<String> leftovers = jf.stream().map(java.util.zip.ZipEntry::getName)
+                    .filter(n -> n.startsWith("META-INF/") && (n.endsWith(".SF") || n.endsWith(".RSA")
+                            || n.endsWith(".DSA") || n.endsWith(".EC")) && !n.endsWith(".class"))
+                    .toList();
+            check(leftovers.isEmpty(), "signed input: stale .SF/.RSA blocks removed from output (left: " + leftovers + ")");
+            java.util.jar.Attributes ma = jf.getManifest().getMainAttributes();
+            String mainCls = ma.getValue(java.util.jar.Attributes.Name.MAIN_CLASS);
+            String origMain = ma.getValue(sc.names.attrHeader + "Original-Main");
+            check("com.demo.mod.DemoMod".equals(mainCls) || "com.demo.mod.DemoMod".equals(origMain),
+                    "signed input: Main-Class kept or delegated with Original-Main (main=" + mainCls
+                            + " orig=" + origMain + ")");
+            check("libs/helper.jar".equals(ma.getValue("Class-Path"))
+                            && "com.demo.mod".equals(ma.getValue("Automatic-Module-Name")),
+                    "signed input: Class-Path and module identity survive the strip (cp="
+                            + ma.getValue("Class-Path") + " mod=" + ma.getValue("Automatic-Module-Name") + ")");
+        }
 
         // ---- 5c. phase 3: wide/sha watermarks, recipient binding, Ed25519 build signatures ----
         String pub0 = Ed25519.hex(Ed25519.derivePublic(java.util.HexFormat.of().parseHex(

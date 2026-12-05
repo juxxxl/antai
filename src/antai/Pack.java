@@ -61,8 +61,10 @@ public final class Pack {
         String origMain = manifest.getMainAttributes().getValue(Attributes.Name.MAIN_CLASS);
         if (!sigFiles.isEmpty()) {
             jar.entries.removeAll(sigFiles);
-            manifest = new Manifest(); // digests are stale after re-zip anyway; keep only identity attrs
-            if (origMain != null) manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, origMain);
+            // Per-file digest SECTIONS are stale after re-zip: drop exactly those. Main
+            // attributes (Main-Class, Class-Path, module names, ...) have nothing to do with
+            // the signature blocks and must survive untouched — consumers depend on them.
+            manifest.getEntries().clear();
             st.signedStripped = true;
             Log.warn("input jar was signed; signatures stripped (output ships unsigned — re-sign after packing if you need them)");
         }
