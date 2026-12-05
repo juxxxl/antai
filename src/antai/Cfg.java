@@ -68,6 +68,9 @@ public class Cfg {
     public int maxClassSize = 0;         // skip weave/slop on classes above N compressed bytes (0 = unlimited)
     public Path report;
     public Path renameReport;      // --rename-report <file.json>: why each class was renamed or skipped
+    public String watermarkMode;   // --watermark sha|long (null -> long): 4-byte legacy id vs 8-byte wide id
+    public String recipient;       // --recipient <id>: bound into watermark bits + visible provenance text
+    public Path signingKey;        // --signing-key <pkcs8-pem>: Ed25519 manifest signature in the output jar
     public boolean quiet;
     public final List<String> keep = new ArrayList<>();
     public long maxAddedBytes = 48L * 1024 * 1024; // safety cap on generated volume
@@ -168,6 +171,19 @@ public class Cfg {
         if (maxClassSize < 0) throw new IllegalArgumentException("maxclasssize must be >= 0");
         if (maxAddedBytes <= 0) throw new IllegalArgumentException("max-added-bytes must be > 0");
         if (seed != null && seed < 0) throw new IllegalArgumentException("seed must be an unsigned 64-bit value");
+        if (watermarkMode == null) watermarkMode = "long";
+        switch (watermarkMode) { case "sha", "long" -> { } default -> throw new IllegalArgumentException("--watermark expects sha|long"); }
+        if (recipient != null) {
+            if (recipient.isEmpty()) throw new IllegalArgumentException("--recipient needs a value (e.g. the customer/order id)");
+            if (recipient.length() > 64) throw new IllegalArgumentException("--recipient must be <= 64 chars");
+            for (int i = 0; i < recipient.length(); i++) {
+                char ch = recipient.charAt(i);
+                if (ch < 0x20 || ch == 0x7f) throw new IllegalArgumentException("--recipient must be printable ASCII");
+            }
+        }
+        if (signingKey != null && !java.nio.file.Files.isReadable(signingKey))
+            throw new IllegalArgumentException("--signing-key not readable: " + signingKey
+                    + " (generate one: openssl genpkey -algorithm ed25519 -out antai-ed25519.pem)");
         // identity pool follows the seed; with no explicit seed it is derived from the config's
         // identity fields, so every distinct configuration ships a distinct name pool
         long eff = (seed != null) ? seed : (long) seedMaterial();
@@ -246,6 +262,9 @@ public class Cfg {
             case "keep" -> { for (String g : str(k, v).split(",")) if (!g.isBlank()) keep.add(g.trim()); }
             case "report" -> report = Path.of(str(k, v));
             case "renamereport" -> renameReport = Path.of(str(k, v));
+            case "watermark" -> watermarkMode = str(k, v).toLowerCase(Locale.ROOT);
+            case "recipient" -> recipient = str(k, v).trim();
+            case "signingkey" -> signingKey = Path.of(str(k, v));
             case "quiet" -> quiet = v == null || bool(k, v, true);
             default -> throw new IllegalArgumentException("unknown option: " + key
                     + " (see `antai help`; config keys accept e.g. website, flood, norename, maxentries, maxclasssize)");

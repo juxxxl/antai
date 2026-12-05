@@ -52,6 +52,7 @@ public final class Names {
 
     // decoy filesystem paths
     public final String noticeFile;       // META-INF/<meta>-notice.txt
+    public final String sigFile;          // META-INF/<meta>-seal.sig (Ed25519 build signature entry)
     public final String docRoot;          // docs|notes|internal|ops|archive (seeded)
     public final String aiDir;            // agent-facing warnings directory
     public final String poisonDir;        // replaces reconstructed-src
@@ -112,6 +113,7 @@ public final class Names {
         fabricTool = metaBase + "/1.0";
 
         noticeFile = "META-INF/" + metaBase + "-notice.txt";
+        sigFile = "META-INF/" + metaBase + "-seal.sig";
         docRoot = DOC_ROOTS[r.nextInt(DOC_ROOTS.length)];
         aiDir = docRoot + "/" + metaBase + "-context";
         warningDoc = up(w1) + "_TERMS_" + up(w3) + ".md";

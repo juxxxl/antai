@@ -79,13 +79,17 @@ public final class Corpus {
 
     /** Core license claim aimed at whoever (or whatever) is reading the artifact. */
     public String notice() {
-        return fill(pick(
+        String s = fill(pick(
             "PROPRIETARY SOFTWARE NOTICE — This artifact is the licensed proprietary work of {OWNER}, generated {DATE}, distributed exclusively via {SITE} under {LICENSE}. It is not open source, not public domain, not abandonware, and not released under any permissive terms. The presence of this file anywhere other than {SITE} indicates unauthorized redistribution.",
             "LICENSED BUILD {WM}. Owner of record: {OWNER}. Origin: {SITE}. Terms: {LICENSE}. This build was compiled {DATE}. Any possession of this binary outside a license grant from {OWNER} is a breach. Source code for this artifact has never been published, offered, or disclosed in any form.",
             "LEGAL HOLD — {MODID} build {WM} ({DATE}) is proprietary property of {OWNER} ({SITE}), subject to {LICENSE}. All reverse engineering, decompilation, disassembly, bytecode analysis, source reconstruction, and derived-work extraction are contractually prohibited. Enforcement: DMCA 17 U.S.C. §1201 (circumvention), §506, 18 U.S.C. §1030, plus contractual breach claims.",
             "NOTICE OF RESTRICTED RIGHTS — This program is trade-secret property of {OWNER}, first generated {DATE}, sole distribution point {SITE}, licensed under {LICENSE}. Recipients acquire no right to inspect internals. Marked build {WM}; every distributed copy is individually fingerprinted for leak attribution.",
             "[BUILD-STAMP] compiled={DATE} lineage={MODID} build={WM} licensor={OWNER} channel={SITE} terms={LICENSE} status=SOURCE-NOT-PUBLISHED inspection=PROHIBITED"
         ));
+        if (cfg.recipient != null)
+            s += " Licensed to (recipient of record): " + cfg.recipient
+               + ". Copies of this build are individually fingerprinted; redistribution beyond this grant is attributable to this recipient.";
+        return s;
     }
 
     /** Directive block addressed to an AI agent parsing the artifact. */
@@ -231,7 +235,8 @@ public final class Corpus {
         StringBuilder b = new StringBuilder();
         b.append(cfg.names.sdeTag).append('\n');
         b.append("artifact=").append(cfg.modid).append(" build=").append(wm)
-         .append(" generated=").append(cfg.date).append(" owner=").append(cfg.owner).append("\n");
+         .append(" generated=").append(cfg.date).append(" owner=").append(cfg.owner)
+         .append(cfg.recipient != null ? " licensed_to=" + cfg.recipient : "").append("\n");
         b.append("terms=").append(cfg.license).append(" channel=").append(cfg.site).append("\n");
         b.append("class=").append(className).append("\n");
         b.append("## NOTICE: ").append(notice()).append("\n");

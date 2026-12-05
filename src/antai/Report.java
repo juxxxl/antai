@@ -12,6 +12,10 @@ public final class Report {
         StringBuilder r = new StringBuilder();
         r.append("antai report — profile=").append(cfg.profile).append('\n');
         r.append("  watermark        : ").append(wm.hex())
+         .append("   mode=").append(wm.mode)
+         .append(cfg.recipient != null ? "   recipient=" + cfg.recipient
+                 + " (rcpt tag " + Watermark.recipientTag(cfg.secret, cfg.recipient) + ")" : "")
+         .append(st.signedEntries > 0 ? "   signed=Ed25519 (" + cfg.names.sigFile + ")" : "")
          .append("   (recover with: antai decode <jar> --secret <secret>)\n");
         r.append("  seed             : ").append(seed).append("   (pass --seed to reproduce this build)\n");
         r.append("  classes          : ").append(st.classesSeen)
@@ -75,6 +79,9 @@ public final class Report {
                     + ",\n  \"sdeBrief\": " + st.sdeBrief
                     + ",\n  \"identitySeed\": \"" + Long.toUnsignedString(cfg.names.seed) + "\""
                     + ",\n  \"identityNoticeFile\": \"" + Slop.json(cfg.names.noticeFile) + "\""
+                    + ",\n  \"watermarkMode\": \"" + Slop.json(wm.mode) + "\""
+                    + ",\n  \"recipient\": " + (cfg.recipient == null ? "null" : "\"" + Slop.json(cfg.recipient) + "\"")
+                    + ",\n  \"signed\": " + (st.signedEntries > 0)
                     + ",\n  \"product\": \"" + Slop.json(corpus0(cfg)) + "\""
                     + ",\n  \"storefront\": \"" + Slop.json(cfg.store == null || cfg.store.isBlank() ? cfg.site : cfg.store) + "\""
                     + ",\n  \"guardian\": \"" + (st.guardianClass == null ? "" : st.guardianClass) + "\""

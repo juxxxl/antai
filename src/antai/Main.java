@@ -73,7 +73,11 @@ public final class Main {
                 if (positional1 == null) throw new IllegalArgumentException("usage: antai decode <jar> [--secret s]");
                 if (!cfg.isExplicit("secret"))
                     System.out.println("note: decoding with the built-in default secret — pass --secret for real builds");
-                decode(positional1, cfg.secret);
+                decode(positional1, cfg.secret, cfg.recipient);
+            }
+            case "verify" -> {
+                if (positional1 == null) throw new IllegalArgumentException("usage: antai verify <jar> [--signing-key <pem>]");
+                System.exit(Sign.verify(positional1, cfg.signingKey));
             }
             case "payloads" -> payloads();
             case "emit" -> {
@@ -97,16 +101,19 @@ public final class Main {
      * (comment id/chk format, attribute-name shape, properties key shape), so a build whose
      * names were seeded still decodes. Sealed channels are verified against the secret.
      */
-    static void decode(Path jar, String secret) throws Exception {
+    static void decode(Path jar, String secret, String recipient) throws Exception {
         JarIO j = JarIO.load(jar);
         System.out.println("decoding watermark channels in " + jar);
         boolean any = false;
         java.util.Set<String> attrNames = new java.util.LinkedHashSet<>();
+        java.util.Set<String> rcpts = new java.util.LinkedHashSet<>();
         if (j.zipComment != null) {
             String hex = Watermark.verifyComment(j.zipComment, secret);
             System.out.println("  zip EOCD comment : " + (hex != null ? "build " + hex + " (VERIFIED)" : "present, wrong secret or foreign"));
             if (hex != null) any = true;
             collectCommentHints(j.zipComment, attrNames);
+            String rt = Watermark.commentRecipient(j.zipComment);
+            if (rt != null) rcpts.add(rt);
         }
         for (JarIO.Entry e : j.entries) {
             if (e.name.equals("META-INF/MANIFEST.MF")) {
@@ -121,6 +128,8 @@ public final class Main {
                                     + (hex != null ? "build " + hex + " (VERIFIED)" : "present, wrong secret or foreign"));
                             if (hex != null) any = true;
                             collectCommentHints(v, attrNames);
+                            String rt = Watermark.commentRecipient(v);
+                            if (rt != null) rcpts.add(rt);
                         }
                     }
                 } catch (Exception ignored) { }
@@ -159,6 +168,19 @@ public final class Main {
                         }
             } catch (Exception ignored) { }
         }
+        for (String rt : rcpts) {
+            if (recipient != null) {
+                String expect = Watermark.recipientTag(secret, recipient);
+                System.out.println("  recipient binding: tag " + rt + (expect.equalsIgnoreCase(rt)
+                        ? " CONFIRMED for recipient '" + recipient + "' (secret-bound)"
+                        : " does NOT match recipient '" + recipient + "'"));
+                if (expect.equalsIgnoreCase(rt)) any = true;
+            } else {
+                System.out.println("  recipient binding: build carries rcpt tag " + rt
+                        + " (pass --recipient <id> with --secret to test a candidate)");
+                any = true;
+            }
+        }
         if (!any) System.out.println("  no key-verified watermark found (wrong secret, or jar not packed with this secret)");
     }
 
@@ -171,7 +193,7 @@ public final class Main {
             .compile("[A-Za-z][A-Za-z0-9_]{2,24}-(?:seal|attest|terms-[0-9a-fA-F]{1,8})");
 
     static final java.util.regex.Pattern PROPS_BUILD = java.util.regex.Pattern
-            .compile("(?:^|\\r?\\n)[a-z0-9.]+\\.build=([0-9a-fA-F]{16})");
+            .compile("(?:^|\\r?\\n)[a-z0-9.]+\\.build=([0-9a-fA-F]{8,16})");
 
     /** The zip/manifest comment carries its own channel hints: seal=<attr> attest=<attr>. */
     static void collectCommentHints(String comment, java.util.Set<String> out) {
@@ -206,7 +228,7 @@ public final class Main {
     /** Drop the decoy document stack next to an app/repo without packing a jar. */
     static void emit(Cfg cfg, Path dir) throws Exception {
         Random rnd = new Random(cfg.seed == null ? 7 : cfg.seed);
-        Watermark wm = Watermark.of(cfg, rnd);
+        Watermark wm = Watermark.of(cfg, cfg.seed == null ? 7L : cfg.seed);
         Corpus c = new Corpus(cfg, rnd, wm.hex());
         Files.createDirectories(dir);
         JarIO fake = new JarIO();
@@ -228,6 +250,7 @@ public final class Main {
                   antai pack <in.jar> <out.jar> [options]      harden a jar against AI-assisted RE
                   antai scan <jar>                             score how AI-friendly a jar currently is
                   antai decode <jar> [--secret s]              recover/verify the build watermark
+                  antai verify <jar> [--signing-key <pem>]     check the embedded Ed25519 build signature
                   antai payloads                               dump the directive corpus families
                   antai emit <dir> [options]                   write the decoy docs stack standalone
                   antai selftest [--keep-temp]                 end-to-end self verification
@@ -266,6 +289,9 @@ public final class Main {
                   --slop-carriers <n>   max classes receiving giant constants (12/60/240 per profile)
                   --keep <globs>        comma-separated entry patterns never renamed (dotted class names ok)
                   --rename-report <f>   write JSON log of every per-class rename decision + skip reason
+                  --watermark sha|long  watermark width: 4-byte legacy id or 8-byte seed+build id (default long)
+                  --recipient <id>      per-customer id bound into watermark bits + rcpt tag (leak attribution)
+                  --signing-key <pem>   Ed25519 PKCS#8 private key: signs MANIFEST.MF (see signing notes)
                   --max-entries <n>     cap total output zip entries incl. generated (0 = unlimited)
                   --max-class-size <n>  skip weave/slop on classes over n bytes (0 = unlimited)
                   --max-added-bytes <n> cap on generated volume (default 48 MB)
@@ -277,6 +303,20 @@ public final class Main {
                   --report <file.json>  machine-readable build report
                   --quiet               only warnings/errors
                   --keep-temp           selftest: keep the generated fixture tree
+
+                signing notes:
+                  generate a build key:   openssl genpkey -algorithm ed25519 -out antai-ed25519.pem
+                  pack with it:           antai pack in.jar out.jar --signing-key antai-ed25519.pem
+                  check any build:        antai verify out.jar [--signing-key antai-ed25519.pem]
+                                          exit 0 = authentic, 2 = unsigned / edited / forged
+                  the signature covers MANIFEST.MF; the derived PUBLIC key travels inside the jar,
+                  so customers can verify authenticity without ever seeing the private key.
+                  for JVM-enforced per-entry digests, ALSO run a classic jar signature afterwards
+                  (antai strips pre-existing signatures first, because re-packing invalidates them):
+                    keytool -genkeypair -alias release -keyalg RSA -keysize 3072 \
+                            -sigalg SHA384withRSA -dname "CN=release" -storetype PKCS12 -keystore ks.p12
+                    jarsigner -keystore ks.p12 out.jar release
+                    jarsigner -verify out.jar
                 """);
     }
 }

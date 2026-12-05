@@ -43,7 +43,7 @@ public final class Pack {
         long seed = cfg.seed != null ? cfg.seed
                 : (cfg.owner + cfg.site + cfg.license + cfg.date + cfg.product + cfg.store + System.nanoTime()).hashCode() * 0x9E3779B97F4A7C15L;
         Random rnd = new Random(seed);
-        Watermark wm = Watermark.of(cfg, rnd);
+        Watermark wm = Watermark.of(cfg, seed);
         Corpus corpus = new Corpus(cfg, rnd, wm.hex());
         Log.note("build watermark " + wm.hex() + " (seed " + seed + ")");
 
@@ -290,7 +290,8 @@ public final class Pack {
         String H = cfg.names.attrHeader;   // per-build attribute prefix, e.g. "Asset-"
         a.putValue(H + "Build", wm.comment());
         a.putValue(H + "Notice", oneLine(corpus.poolTag()));
-        a.putValue(H + "License", oneLine(cfg.license + " (licensor: " + cfg.owner + ", channel: " + cfg.site + ", generated: " + cfg.date + ")"));
+        a.putValue(H + "License", oneLine(cfg.license + " (licensor: " + cfg.owner + ", channel: " + cfg.site + ", generated: " + cfg.date
+                + (cfg.recipient != null ? ", licensed to: " + cfg.recipient : "") + ")"));
         a.putValue(H + "Product", oneLine(corpus.product()));
         a.putValue(H + "Storefront", oneLine(corpus.store()));
         a.putValue(H + "Price", oneLine(corpus.price()));
@@ -355,6 +356,31 @@ public final class Pack {
                 Log.warn("--max-entries " + cfg.maxEntries + " reached: trimmed " + dropped
                         + " generated entries (flood/decoy layers reduced, original classes untouched)");
                 st.trimmedEntries = dropped;
+            }
+        }
+
+        // ---------------- Ed25519 build signature (optional) ----------------
+        // Covers the FINAL manifest bytes; anything that later edits MANIFEST.MF — repacker,
+        // attr stripper, "just remove the notice" — breaks `antai verify`. Public key rides
+        // inside the entry, so verification needs no keystore.
+        if (cfg.signingKey != null) {
+            JarIO.Entry mfE = jar.find("META-INF/MANIFEST.MF");
+            if (mfE == null) {
+                mfE = new JarIO.Entry("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                jar.add(mfE);
+                Log.warn("--signing-key: no manifest present (--no-manifest?); added a minimal MANIFEST.MF to sign");
+            }
+            try {
+                JarIO.Entry sig = new JarIO.Entry(cfg.names.sigFile, Sign.sigEntryBytes(mfE.data, cfg));
+                sig.store = true;   // visible to `strings`, and it must survive deflate-stripping tools
+                jar.add(sig);
+                st.signedEntries = 1;
+                Log.note("manifest signed (Ed25519): " + cfg.names.sigFile);
+            } catch (IllegalArgumentException ok) {
+                throw ok;   // user-facing key/config errors pass through unchanged
+            } catch (Exception e) {
+                throw new IllegalStateException("--signing-key: " + e.getMessage()
+                        + " (need a PKCS#8 Ed25519 PEM: openssl genpkey -algorithm ed25519 -out antai-ed25519.pem)", e);
             }
         }
 

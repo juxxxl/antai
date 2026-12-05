@@ -243,7 +243,7 @@ public final class Guardian {
     }
 
     static String gateSource(Cfg cfg, Corpus c, Watermark wm, String internal) {
-        String fakeKey = "K-" + cfg.names.fakeKeyToken + "-" + wm.hex().substring(0, 8) + "-" + wm.hex().substring(8, 16) + "-PROD";
+        String fakeKey = "K-" + cfg.names.fakeKeyToken + "-" + wm.derived(16).substring(0, 8) + "-" + wm.derived(16).substring(8, 16) + "-PROD";
         List<String> b = new ArrayList<>();
         pkgLine(b, internal);
         comment(b, List.of(

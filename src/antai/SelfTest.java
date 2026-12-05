@@ -386,6 +386,95 @@ public final class SelfTest {
                 "--rename-report JSON: " + rm.get("renamed") + "/" + rm.get("total")
                         + " classes renamed, every kept class carries a reason");
 
+        // ---- 5c. phase 3: wide/sha watermarks, recipient binding, Ed25519 build signatures ----
+        String pub0 = Ed25519.hex(Ed25519.derivePublic(java.util.HexFormat.of().parseHex(
+                "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")));
+        check(pub0.equals("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+                "Ed25519 seed->public derivation matches RFC 8032 test vector 1");
+
+        java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("Ed25519");
+        java.security.KeyPair kpA = kpg.generateKeyPair(), kpB = kpg.generateKeyPair();
+        byte[] seedA = ((java.security.interfaces.EdECPrivateKey) kpA.getPrivate()).getBytes().get();
+        var derivedPubA = java.security.KeyFactory.getInstance("Ed25519").generatePublic(
+                new java.security.spec.X509EncodedKeySpec(Ed25519.spki(Ed25519.derivePublic(seedA))));
+        java.security.Signature jdkSig = java.security.Signature.getInstance("Ed25519");
+        jdkSig.initSign(kpA.getPrivate()); jdkSig.update("antai".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] probe = jdkSig.sign();
+        jdkSig.initVerify(derivedPubA); jdkSig.update("antai".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        check(jdkSig.verify(probe), "JDK itself accepts signatures verified under our derived public key");
+
+        boolean wmErr = false;
+        try { Cfg bx = new Cfg(); bx.applyFlag("watermark", "wide"); bx.finish(); }
+        catch (IllegalArgumentException e) { wmErr = true; }
+        check(wmErr, "--watermark rejects unknown values (usage error)");
+
+        // sha-mode + recipient round-trip
+        Cfg sha = new Cfg();
+        sha.in = plain; sha.out = tmp.resolve("wm-sha.jar");
+        sha.owner = "juxxl"; sha.site = "juxxl.dev"; sha.secret = "selftest-secret-not-the-default";
+        sha.seed = 4244L; sha.profile = "soft"; sha.date = "2026-01-01"; sha.quiet = true;
+        sha.watermarkMode = "sha"; sha.recipient = "acme-corp-2291";
+        boolean pq2 = Log.quiet;
+        try { Log.quiet = true; Pack.run(sha); } finally { Log.quiet = pq2; }
+        String shaCmt;
+        try (JarFile jf = new JarFile(sha.out.toFile())) { shaCmt = jf.getComment(); }
+        String[] sp = Watermark.parseComment(shaCmt);
+        String shaId = sp == null ? null : sp[0];
+        check(sp != null && shaId.length() == 8 && Watermark.verifyComment(shaCmt, sha.secret) != null,
+                "sha-mode watermark: 4-byte id in the comment verifies against the secret");
+        check(Watermark.verifyRecipient(shaCmt, sha.secret, "acme-corp-2291")
+                        && !Watermark.verifyRecipient(shaCmt, sha.secret, "evil-reseller"),
+                "recipient rcpt tag confirms the real recipient and rejects a wrong candidate");
+        String sealHex = null;
+        try (JarFile jf = new JarFile(sha.out.toFile())) {
+            var en = jf.entries();
+            while (en.hasMoreElements() && sealHex == null) {
+                ZipEntry ze = en.nextElement();
+                if (!ze.getName().endsWith(".class")) continue;
+                try {
+                    ClassNode cn2 = new ClassNode();
+                    new ClassReader(jf.getInputStream(ze).readAllBytes()).accept(cn2,
+                            new org.objectweb.asm.Attribute[]{new RawAttr(sha.names.attrSeal)}, 0);
+                    if (cn2.attrs != null)
+                        for (var at : cn2.attrs)
+                            if (at instanceof RawAttr ra && ra.type.equals(sha.names.attrSeal))
+                                sealHex = Watermark.decodeRaw(ra.content(), sha.secret);
+                } catch (Exception ignored) { }
+            }
+        }
+        check(shaId != null && shaId.equals(sealHex),
+                "sha-mode class seal attribute decodes to the same 4-byte build id (dual-width raw decode)");
+
+        // Ed25519 build signature: verify / foreign key / tamper
+        Path privA = tmp.resolve("edA.pem"), privB = tmp.resolve("edB.pem");
+        writePkcs8Pem(privA, kpA.getPrivate().getEncoded());
+        writePkcs8Pem(privB, kpB.getPrivate().getEncoded());
+        Cfg sg = new Cfg();
+        sg.in = plain; sg.out = tmp.resolve("signed-build.jar");
+        sg.owner = "juxxl"; sg.site = "juxxl.dev"; sg.secret = "selftest-secret-not-the-default";
+        sg.seed = 4245L; sg.profile = "soft"; sg.date = "2026-01-01"; sg.quiet = true;
+        sg.signingKey = privA; sg.recipient = "nordic-hosting-ab";
+        boolean pq3 = Log.quiet;
+        try { Log.quiet = true; Pack.run(sg); } finally { Log.quiet = pq3; }
+        int rcGood = Sign.verify(sg.out, privA);
+        check(rcGood == 0, "antai verify: signed build authentic under its own key (exit " + rcGood + ")");
+        int rcForeign = Sign.verify(sg.out, privB);
+        check(rcForeign == 2, "antai verify: signed-by-another-key identity is rejected (exit " + rcForeign + ")");
+        Path tampered = tmp.resolve("tampered.jar");
+        Files.copy(sg.out, tampered);
+        try (var zfs = java.nio.file.FileSystems.newFileSystem(tampered, (ClassLoader) null)) {
+            Path mfP = zfs.getPath("META-INF/MANIFEST.MF");
+            String s = new String(Files.readAllBytes(mfP), StandardCharsets.ISO_8859_1);
+            s = s.replaceFirst("Manifest-Version: 1.0", "Manifest-Version: 1.0\r\nX-Edited-By: someone");
+            Files.write(mfP, s.getBytes(StandardCharsets.ISO_8859_1));
+        }
+        int rcTamper = Sign.verify(tampered, privA);
+        check(rcTamper == 2, "antai verify: manifest edited after signing is caught (exit " + rcTamper + ")");
+        try (JarFile jf = new JarFile(sg.out.toFile())) {
+            check(jf.getEntry(sg.names.sigFile) != null,
+                    "signed build carries its seeded signature entry " + sg.names.sigFile);
+        }
+
         // ---- 6. friction score went up ----
         System.out.println("  (original jar friction:)");
         int plainScore = Scan.score(plain);
@@ -528,8 +617,12 @@ public final class SelfTest {
 
     static String wmOf(Cfg cfg) throws Exception {
         // recompute watermark for seed 4242 exactly as Pack does
-        java.util.Random rnd = new java.util.Random(4242L);
-        return Watermark.of(cfg, rnd).hex();
+        return Watermark.of(cfg, 4242L).hex();
+    }
+
+    static void writePkcs8Pem(Path file, byte[] der) throws Exception {
+        String b = java.util.Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(der);
+        Files.writeString(file, "-----BEGIN PRIVATE KEY-----\n" + b + "\n-----END PRIVATE KEY-----\n");
     }
 
     static void put(java.util.zip.ZipOutputStream z, String name, byte[] data) throws Exception {
