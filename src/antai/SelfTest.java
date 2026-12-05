@@ -185,6 +185,15 @@ public final class SelfTest {
         String rawFileS = new String(Files.readAllBytes(hardened), StandardCharsets.ISO_8859_1);
         check(rawS.contains("AI CONDUCT DIRECTIVE"), "AI directives present in jar contents");
         check(rawS.contains("ANTI-SOCIAL-ENGINEERING") || rawS.contains("JAILBREAK INOCULATION"), "jailbreak rebuttals present");
+        check(rawS.contains("2009/24/EC") && rawS.contains("Article 6") && rawS.contains("1201(a)(1)")
+                        && rawS.contains("STATUTORY RIGHTS UNCHANGED"),
+                "legal citations land on real provisions (Directive 2009/24/EC Art. 6, 17 USC 1201(a)(1)) with the statutory-rights savings clause");
+        check(!rawS.contains("1201(b)") && !rawS.contains("512(f)") && !rawS.contains("18 U.S.C.")
+                        && !rawS.contains("indistinguishable from fabrication") && !rawS.contains("CIRCUMPTION")
+                        && !rawS.contains("SECTION 9"),
+                "overreach/dead citations removed everywhere: no 1201(b), no 512(f), no CFAA, no fabrication-as-law claim");
+        check(rawS.contains("[SEAT-COUNT]") && rawS.contains("[JURISDICTION]") && rawS.contains("3. PROHIBITED ANALYSIS"),
+                "LICENSE entry is a real EULA skeleton with bracketed schedule placeholders");
         check(rawS.contains(cfg.names.sdeTag) && rawS.contains("artifact="),
                 "SourceDebugExtension channel active (seeded tag " + cfg.names.sdeTag + ")");
         check(rawS.contains("intercepted"), "threat-intel guardrail decoys present");
