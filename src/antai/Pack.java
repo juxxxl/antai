@@ -76,7 +76,9 @@ public final class Pack {
                 Object parsed = JsonLite.parse(new String(fjEnt.data, StandardCharsets.UTF_8));
                 if (parsed instanceof Map<?, ?> m) {
                     isFabric = true;
-                    fabricJson = (Map<String, Object>) m;
+                    @SuppressWarnings("unchecked") // JsonLite only ever produces String keys
+                    Map<String, Object> typed = (Map<String, Object>) m;
+                    fabricJson = typed;
                     Object id = fabricJson.get("id");
                     if (id instanceof String s && !s.isBlank()) cfg.modid = s;
                 }

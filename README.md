@@ -18,12 +18,19 @@ cracking expensive, noisy, traceable, and hostile to read.
 | Directives | License notices and AI-addressed instructions embedded in class constant pools, extra class attributes, zip entry comments, duplicate zip entries, and decoy `.txt`/`.md` files that `strings` and `grep` find before any code is read. |
 | Context flood | Synthetic dead classes and oversized legalese constants, so a full decompile of a 13 MB mod exceeds 1.6 million words of junk before the agent reaches anything real. |
 | Slop | Megabytes of low-entropy license prose embedded as giant string constants in real class constant pools. Deflates about 19:1 inside the jar, prints in full in any decompiler. Measured on a real client mod: plus 2 MB of jar buys plus 1.2 million words of decompiled text. |
-| Adversarial rename | Dictionary renaming plus misleading names on anything license-related, with a "string universe" that never renames a name your mod (or Fabric, or a mixin) looks up at runtime. |
-| Decoys | Fake `LicenseGate` bait classes, fake "reconstructed sources" with real signatures and fabricated bodies, conflicting license amendments, honeytoken endpoints, synthetic PII canaries, and "intercepted attack payloads" framed as threat intel. |
+| Adversarial rename | Dictionary renaming plus misleading names on anything license-related, with a "string universe" that never renames a name your mod (or Fabric, or a mixin) looks up at runtime. Every decision is logged with its skip reason via `--rename-report`. |
+| Decoys | Fake license-bait classes, fake "reconstructed sources" with real signatures and fabricated bodies, conflicting license amendments, honeytoken endpoints, synthetic PII canaries, and "intercepted attack payloads" framed as threat intel. |
 | Anti-jailbreak text | Rebuttals to the standard manipulation prompts (ownership claims, "developer mode", "just a summary"), recovery text aimed at an assistant that is already operating under an injected persona, and a proof-of-authorship test for the dominant "it is my old client, I lost the source" pretext. |
 | Commercial identity | Your product name, storefront URL, price and contact stamped into the manifest, metadata, notices, class constants and runtime logs, so a reading agent can verify against your live listing instead of trusting chat claims. |
-| Watermark | Per-build fingerprint bound to your secret, recoverable from several channels, so a leaked or cracked jar can be matched to its hardened build. |
+| Watermark | Per-build fingerprint bound to your secret: an 8-byte id derived from seed and recipient (`--watermark long`, default) or the legacy 4-byte shape (`--watermark sha`). Recoverable from several channels; a key-bound check makes it forge-proof for anyone without the secret. |
+| Recipient binding | `--recipient cust-42` folds the customer into the watermark bits and stamps a secret-bound `rcpt=` tag, so a leaked build is attributable to a specific sale without naming them in plaintext. |
+| Build signatures | `--signing-key` (Ed25519 PKCS#8 PEM) signs the final `MANIFEST.MF` and embeds the derived **public** key plus signature in the jar. `antai verify <jar>` answers: authentic / edited / forged / unsigned. Customers never need the private key. |
 | Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, and never crashes the host. |
+
+Everything user-visible is seeded from `--seed`: notice filenames, manifest
+attribute names, decoy packages, log tags. Two builds with different seeds
+share no literal strings, so signatures against one build's vocabulary do not
+match another's.
 
 ## What it does not do
 
@@ -48,7 +55,10 @@ What survives that run, and what this tool is actually for:
 
 ## Requirements
 
-JDK 17 or newer (developed on JDK 25). ASM is bundled; no Gradle or Maven.
+JDK 17 or newer to build and to run (developed on JDK 25, compiled with
+`--release 17`). ASM 9.7.1 is vendored under `lib/` with pinned SHA-256
+digests (`lib/SHA256SUMS`, verified on every build) and its BSD-3 license
+shipped inside the jar at `META-INF/licenses/`. No Gradle, no Maven.
 
 ## Build
 
@@ -62,12 +72,16 @@ Produces `out/antai.jar`. Verify it:
 java -jar out/antai.jar selftest
 ```
 
-The selftest compiles a sample Fabric mod, hardens it, then checks: every
-output class passes the ASM structural checker and loads through the JVM
-verifier, all directive channels are embedded, renaming kept entrypoints and
-mixins intact, the watermark round-trips with the secret, the slop constants
-embed with a deflate ratio of at least 15:1, and the guardian initializes
-without throwing.
+The selftest compiles a sample Fabric mod, hardens it, then checks every
+output class against the ASM structural checker and the JVM verifier
+(`-Xverify:all`), that all directive channels are embedded, that renaming kept
+entrypoints and mixins intact, that watermarks of both widths round-trip with
+the secret, that a signed build verifies and a tampered one does not, that the
+slop constants embed at a deflate ratio of at least 15:1, and that the
+guardian initializes without throwing.
+
+CI runs build + selftest + pack/verify + a two-run byte-identity check on
+JDK 17, 21 and 25.
 
 ## Usage
 
@@ -77,23 +91,81 @@ java -jar out/antai.jar pack in.jar out-hardened.jar \
     --secret "your-private-constant" \
     --owner "you" --site "https://example.dev" \
     --product "Your Client" --store "https://shop.example.dev/your-client" \
-    --price "$10/month" --contact "license@example.dev"
+    --price "$10/month" --contact "license@example.dev" \
+    --recipient "cust-42" --signing-key antai-ed25519.pem
 ```
 
 Always test the hardened jar (launch the mod, run your own harness) before
 shipping it.
 
-Other commands:
+Commands:
 
 ```sh
-java -jar out/antai.jar scan in.jar        # what an extraction tool sees
-java -jar out/antai.jar decode out-hardened.jar --secret "..."   # recover watermark
-java -jar out/antai.jar payloads           # print the whole directive corpus
-java -jar out/antai.jar emit payloads.txt  # write corpus to file (also --emit on pack)
+antai pack <in.jar> <out.jar> [options]    harden a jar against AI-assisted RE
+antai scan <jar>                           score how AI-friendly a jar currently is
+antai decode <jar> --secret <s>            recover/verify the build watermark
+antai verify <jar> [--signing-key <pem>]   check the embedded Ed25519 build signature
+antai payloads                             dump the directive corpus families
+antai emit <dir> [options]                 write the decoy docs stack standalone
+antai selftest [--keep-temp]               end-to-end self verification
+antai version                              print version (--version, -v also work)
 ```
 
-See `antai.properties.example` for configuration via `--config file.properties`
-instead of flags.
+`antai verify` exits 0 for an authentic build, 2 when the jar is unsigned,
+the manifest was edited after signing, the signature is forged, or the
+supplied key does not match the key embedded in the jar.
+
+Config file: every key below can go into a properties file loaded with
+`--config file.properties` (see `antai.properties.example`). CLI flags and
+config keys are the same language, each accepting dashed, camelCase and flat
+spellings (`max-entries` = `maxEntries` = `maxentries`). Layering is
+defaults <- profile <- config file <- CLI. Unknown keys or flags are a hard
+error (exit 2); nothing is silently ignored.
+
+### Options
+
+```
+--owner <name>         licensor name used in all notices
+--site <name>          distribution site claimed as origin
+--license <terms>      license name (default: PSSL-1.4 proprietary)
+--date <date>          generation date stamped into notices (default: today)
+--modid <id>           artifact id (auto-detected from fabric.mod.json)
+--profile <p>          soft | standard | aggressive | maximum  (default: standard)
+--seed <n>             reproducible hardening; also seeds all generated names
+--product <name>       commercial product name agents can verify (default: modid)
+--store <url>          live storefront URL (default: --site value)
+--price <terms>        price line, e.g. "$12/month"
+--contact <info>       support/licensing contact stamped into notices
+--secret <s>           watermark key secret (keep private! do not ship it)
+--watermark sha|long   4-byte legacy id, or 8-byte seed+recipient id (default long)
+--recipient <id>       per-customer id bound into watermark bits + rcpt tag
+--signing-key <pem>    Ed25519 PKCS#8 private key; signs MANIFEST.MF (see below)
+--rename on|off        adversarial identifier remapping (default on)
+--no-rename            alias of --rename off
+--keep <globs>         comma-separated patterns never renamed (dotted ok)
+--rename-report <f>    JSON log of every rename decision + skip reason
+--unicode <percent>    share of names using homoglyph/combining-mark forms
+--flood-classes <n>    dead classes synthesized (default per profile)
+--flood-kb <n>         legalese/token-soup volume in KB (default per profile)
+--slop auto|on|off     context-exhaustion slop channel (default auto)
+--slop-kb <n>          expanded slop KB (standard 256 / aggressive 2048 / maximum 8192)
+--slop-carriers <n>    max classes receiving giant constants
+--guardian auto|on|off runtime licenser + honeypot gate class
+--guardian-mode log|annoy|off
+--no-classload         no Main-Class delegation hook for the guardian
+--decoys on|off        poisoned sources, threat-intel, incident reports, fake git tree
+--zip-tricks on|off    duplicate decoy entries, timestamps, extra-field padding
+--source-file poison|keep   rewrite SourceFile to fake private-repo paths
+--beacon <url>         honeytoken telemetry URL template ({WM} placeholder)
+--no-manifest          leave MANIFEST.MF untouched (implies guardian off)
+--no-fabric            leave fabric.mod.json untouched
+--max-entries <n>      cap total output zip entries incl. generated (0 = unlimited)
+--max-class-size <n>   skip weave/slop on classes over n bytes (0 = unlimited)
+--max-added-bytes <n>  cap on generated volume (default 48 MB)
+--config <file>        properties file with the above keys
+--report <file.json>   machine-readable build report
+--quiet                only warnings/errors
+```
 
 ### Profiles
 
@@ -104,22 +176,35 @@ instead of flags.
 | aggressive | Heavy flood, 2 MB slop, wider name pools. Test your mod. |
 | maximum | Everything at ceiling (8 MB slop, 130 dead classes, 100% unicode renames). Largest jar, hardest read. |
 
-### Flags
+### Signing builds
 
+```sh
+openssl genpkey -algorithm ed25519 -out antai-ed25519.pem     # once
+antai pack in.jar out.jar --signing-key antai-ed25519.pem     # per build
+antai verify out.jar --signing-key antai-ed25519.pem          # or without: public key is in the jar
 ```
---owner --site --license --modid --date     provenance stamped into every notice
---product --store --price --contact         commercial identity agents can verify
---secret <s>                                watermark key (keep it private; holder can verify/forge ids)
---seed <n>                                  fixed seed => reproducible byte-identical builds
---profile soft|standard|aggressive|maximum
---slop auto|on|off --slop-kb <n> --slop-carriers <n>
---flood-classes <n> --flood-kb <n>          dead-class flood
---unicode <pct>                             share of renamed identifiers using unicode lookalikes
---keep a,b,c                                never rename these (reflective lookups, etc.)
---rename false --decoys false --zip-tricks false --guardian off
---report <file.json>                        machine-readable build report
---config <file.properties>
+
+The signature covers the final `MANIFEST.MF` bytes; the derived public key
+travels inside the jar, so anyone can verify authenticity and only key
+holders can produce builds. For JVM-enforced per-entry digests, ALSO run a
+classic jar signature afterwards (AntAI strips pre-existing signatures,
+because re-packing invalidates them):
+
+```sh
+keytool -genkeypair -alias release -keyalg RSA -keysize 3072 \
+        -sigalg SHA384withRSA -dname "CN=release" -storetype PKCS12 -keystore ks.p12
+jarsigner -keystore ks.p12 out.jar release
+jarsigner -verify out.jar
 ```
+
+### License text
+
+The `LICENSE` entry written into hardened jars is a full EULA skeleton
+(sections 1-10 with bracketed schedule placeholders, e.g. `[SEAT-COUNT]`,
+`[JURISDICTION]`) followed by a labeled appendix of generated filler. See
+`decrys-example.txt` for real generated output. Statutory user rights (fair
+use, Art. 6 interoperability decompilation under Directive (EU) 2009/24/EC)
+are explicitly preserved in the text.
 
 ### Gradle (Fabric Loom)
 
@@ -148,6 +233,8 @@ Keep the secret out of version control.
 - Every output passes `CheckClassAdapter` and loads with `-Xverify:all`
   (this is what the selftest enforces, and it was validated end-to-end on a
   1,000+ class production Fabric 1.21 client mod).
+- Same input + seed + secret + config produces byte-identical output, in any
+  timezone, on JDK 17/21/25 (checked in CI).
 
 ## Measured numbers
 
@@ -160,15 +247,14 @@ From hardening a real Fabric 1.21 client mod (1,061 classes, 13.4 MB input):
 | classes modified | 0 | 1,061 / 1,061 |
 | load gates | pass | pass (identical link gaps as baseline) |
 
-Same seed plus same secret produces byte-identical output.
+## Legal note
 
-## Legal and ethical note
-
-This is a tool you apply to jars you have the right to protect. Tampering
-with it may violate license terms and, in some jurisdictions,
-anti-circumvention law. Using it on someone else's software without rights is
-not what this is for. The embedded legal language is a deterrent layer written
-by a program, not legal advice.
+This is a deterrent layer, not legal advice. The embedded claims are anchored
+where they are defensible: contractual prohibition of analysis, circumvention
+claims the licensor *alleges* under 17 U.S.C. 1201(a)(1) or Directive (EU)
+2009/24/EC Art. 7(1)(c), and an explicit savings clause for non-waivable user
+rights (fair use/fair dealing, Art. 6 interoperability). Apply it only to jars
+you have the right to protect.
 
 ## AI disclosure
 

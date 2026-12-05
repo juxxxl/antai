@@ -232,7 +232,7 @@ public final class Decoys {
 
     /** Fixed slot 0 of the RE-phrasing rotation for the license body (wording per build, position stable). */
     static int rndRe(Cfg cfg) {
-        return (int) Math.floorMod(cfg.names.seed, cfg.names.reTerms.length);
+        return Math.floorMod(cfg.names.seed, cfg.names.reTerms.length);
     }
 
     static void poisonOne(JarIO jar, ClassNode cn, Corpus c, Watermark wm, Random rnd, Stats st) {

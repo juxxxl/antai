@@ -33,7 +33,7 @@ public final class Ed25519 {
         byte[] h = sha512(seed);
         byte[] clamped = new byte[32];
         System.arraycopy(h, 0, clamped, 0, 32);   // scalar is the FIRST half of SHA-512(seed)
-        clamped[0] &= 248;
+        clamped[0] = (byte) (clamped[0] & 248);
         clamped[31] = (byte) ((clamped[31] & 127) | 64);
         return encode(scalarMul(leToInt(clamped), BASE));
     }

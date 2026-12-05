@@ -15,3 +15,11 @@ seed=4242
 #nofabric=false
 #maxentries=8000
 #maxclasssize=120000
+# CLI flags are valid keys too (dashed/camel/flat all accepted):
+#watermark=long            # long (8-byte id) | sha (legacy 4-byte)
+#recipient=cust-42         # per-customer leak attribution
+#signing-key=/path/antai-ed25519.pem   # Ed25519 PKCS#8 PEM -> signs MANIFEST.MF
+#rename-report=rename-report.json
+#store=https://shop.example.dev/your-client
+#price=$10/month
+

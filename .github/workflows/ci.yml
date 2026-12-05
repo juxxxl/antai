@@ -1,0 +1,59 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: [17, 21, 25]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.jdk }}
+
+      - name: Build (release 17, lint-clean, deps checksummed)
+        run: sh build.sh
+
+      - name: Version
+        run: java -jar out/antai.jar --version
+
+      - name: Selftest
+        run: java -jar out/antai.jar selftest
+
+      - name: Pack testdata jars and verify determinism + signature
+        env:
+          SECRET: ci-s3cr3t
+        run: |
+          set -e
+          openssl genpkey -algorithm ed25519 -out /tmp/antai-ci.pem
+          java -jar out/antai.jar pack testdata/jars/demo.jar /tmp/a.jar \
+            --secret "$SECRET" --seed 777 --watermark sha --recipient ci-bot \
+            --signing-key /tmp/antai-ci.pem --quiet
+          java -jar out/antai.jar pack testdata/jars/demo.jar /tmp/b.jar \
+            --secret "$SECRET" --seed 777 --watermark sha --recipient ci-bot \
+            --signing-key /tmp/antai-ci.pem --quiet
+          echo "run1: $(sha256sum /tmp/a.jar)"
+          echo "run2: $(sha256sum /tmp/b.jar)"
+          [ "$(sha256sum /tmp/a.jar | cut -d' ' -f1)" = "$(sha256sum /tmp/b.jar | cut -d' ' -f1)" ] \
+            || { echo "FAIL: two runs differ"; exit 1; }
+          java -jar out/antai.jar verify /tmp/a.jar --signing-key /tmp/antai-ci.pem
+          # foreign key must NOT verify
+          openssl genpkey -algorithm ed25519 -out /tmp/other.pem
+          if java -jar out/antai.jar verify /tmp/a.jar --signing-key /tmp/other.pem; then
+            echo "FAIL: foreign key verified"; exit 1
+          fi
+          # pre-signed input jar must pack without blowing up
+          java -jar out/antai.jar pack testdata/jars/signed.jar /tmp/c.jar \
+            --secret "$SECRET" --seed 1 --quiet
+          # MR-jar fixture packs
+          java -jar out/antai.jar pack testdata/jars/mr.jar /tmp/d.jar \
+            --secret "$SECRET" --seed 2 --quiet
+          echo "CI pack checks OK on JDK ${{ matrix.jdk }}"

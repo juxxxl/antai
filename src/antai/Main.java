@@ -84,9 +84,18 @@ public final class Main {
                 if (positional1 == null) throw new IllegalArgumentException("usage: antai emit <out-dir> [options]");
                 emit(cfg, positional1);
             }
-            case "version" -> System.out.println("antai 1.0 — anti-AI tampering hardener for Java jars");
+            case "version" -> System.out.println("antai " + versionString()
+                    + " — anti-AI tampering hardener for Java jars");
             default -> { help(); System.exit(1); }
         }
+    }
+
+    /** Version from the VERSION resource baked into the jar by build.sh; "dev" when run loose. */
+    static String versionString() {
+        try (var in = Main.class.getResourceAsStream("/VERSION")) {
+            if (in != null) return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (Exception ignore) { }
+        return "dev";
     }
 
     static boolean needsValue(String key) {
