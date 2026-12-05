@@ -107,9 +107,16 @@ antai decode <jar> --secret <s>            recover/verify the build watermark
 antai verify <jar> [--signing-key <pem>]   check the embedded Ed25519 build signature
 antai payloads                             dump the directive corpus families
 antai emit <dir> [options]                 write the decoy docs stack standalone
+antai gui [--port <n>]                     local web UI on 127.0.0.1 (port 0 = ephemeral)
 antai selftest [--keep-temp]               end-to-end self verification
 antai version                              print version (--version, -v also work)
 ```
+
+`antai gui` serves a single offline HTML page (dark theme, no CDN) from a
+loopback-only HTTP server and runs scan/pack in-process, streaming the same
+console report you get from the CLI. Every request must carry a one-time
+token (boot token in the URL, rotated per response), so no other local page
+can drive it. Ctrl-C stops it.
 
 `antai verify` exits 0 for an authentic build, 2 when the jar is unsigned,
 the manifest was edited after signing, the signature is forged, or the
@@ -140,6 +147,8 @@ error (exit 2); nothing is silently ignored.
 --watermark sha|long   4-byte legacy id, or 8-byte seed+recipient id (default long)
 --recipient <id>       per-customer id bound into watermark bits + rcpt tag
 --signing-key <pem>    Ed25519 PKCS#8 private key; signs MANIFEST.MF (see below)
+--license-text <f>     verbatim license body file (replaces the generated EULA skeleton)
+--port <n>             gui command: TCP port on 127.0.0.1 (0 = ephemeral, default)
 --rename on|off        adversarial identifier remapping (default on)
 --no-rename            alias of --rename off
 --keep <globs>         comma-separated patterns never renamed (dotted ok)
@@ -199,12 +208,17 @@ jarsigner -verify out.jar
 
 ### License text
 
-The `LICENSE` entry written into hardened jars is a full EULA skeleton
-(sections 1-10 with bracketed schedule placeholders, e.g. `[SEAT-COUNT]`,
-`[JURISDICTION]`) followed by a labeled appendix of generated filler. See
-`decrys-example.txt` for real generated output. Statutory user rights (fair
-use, Art. 6 interoperability decompilation under Directive (EU) 2009/24/EC)
-are explicitly preserved in the text.
+Every hardened jar carries the license body as `decrys.txt` (and, with decoys
+on, additionally as `LICENSE`), so a recipient can read the exact terms
+without any jar tooling. By default the body is a generated EULA skeleton (sections 1-10 with
+bracketed schedule placeholders, e.g. `[SEAT-COUNT]`, `[JURISDICTION]`)
+followed by a labeled appendix of generated filler; see `decrys-example.txt`
+for real generated output. `--license-text <file>` replaces the body with
+your own text, stored verbatim (UTF-8). The manifest carries the license name
+from `--license` verbatim plus dedicated licensor/channel/generated/licensed-to
+and a composed product-identity attribute. Statutory user rights (fair use,
+Art. 6 interoperability decompilation under Directive (EU) 2009/24/EC) are
+explicitly preserved in the generated text.
 
 ### Gradle (Fabric Loom)
 

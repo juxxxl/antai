@@ -12,6 +12,27 @@ public final class JsonLite {
 
     private JsonLite(String s) { this.s = s; }
 
+    /** Encode a Java string as a JSON string literal (the writer half of this class). */
+    public static String str(String v) {
+        if (v == null) return "null";
+        StringBuilder o = new StringBuilder(v.length() + 8).append('"');
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            switch (c) {
+                case '"' -> o.append("\\\"");
+                case '\\' -> o.append("\\\\");
+                case '\n' -> o.append("\\n");
+                case '\r' -> o.append("\\r");
+                case '\t' -> o.append("\\t");
+                default -> {
+                    if (c < 0x20 || c == 0x7f) o.append(String.format("\\u%04x", (int) c));
+                    else o.append(c);
+                }
+            }
+        }
+        return o.append('"').toString();
+    }
+
     public static Object parse(String text) {
         if (text == null) throw new IllegalArgumentException("json: null input");
         JsonLite j = new JsonLite(text);

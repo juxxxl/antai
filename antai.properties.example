@@ -2,7 +2,7 @@
 profile=standard
 secret=change-me-keep-it-private
 product=Example Mod
-license=Proprietary
+license=Proprietary Single-Seat Software License (PSSL-1.4)
 owner=Your Name
 website=https://example.dev
 contact=you@example.dev
@@ -19,6 +19,7 @@ seed=4242
 #watermark=long            # long (8-byte id) | sha (legacy 4-byte)
 #recipient=cust-42         # per-customer leak attribution
 #signing-key=/path/antai-ed25519.pem   # Ed25519 PKCS#8 PEM -> signs MANIFEST.MF
+#license-text=./my-eula.txt      # verbatim license body (else generated EULA skeleton)
 #rename-report=rename-report.json
 #store=https://shop.example.dev/your-client
 #price=$10/month

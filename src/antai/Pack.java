@@ -282,6 +282,20 @@ public final class Pack {
         // ---------------- decoys ----------------
         if (cfg.decoys) Decoys.build(jar, cfg, corpus, wm, rnd, st, finalNodes);
 
+        // ---------------- decrys.txt: the license body, recipient-readable ----------------
+        // Always written (independent of the decoy toggle): --license-text content verbatim,
+        // else the generated EULA skeleton. One plain file a customer can open without jar tooling.
+        try {
+            if (jar.find("decrys.txt") == null) {
+                JarIO.Entry lic2 = new JarIO.Entry("decrys.txt",
+                        License.body(cfg, corpus, wm).getBytes(StandardCharsets.UTF_8));
+                jar.add(lic2);
+                st.textBytes += lic2.data.length;
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("--license-text not readable: " + cfg.licenseText);
+        }
+
         // ---------------- manifest hardening attrs ----------------
         if (cfg.noManifest) {
             Log.note("--no-manifest: MANIFEST.MF left exactly as found, no antai attributes written");
@@ -292,8 +306,15 @@ public final class Pack {
         String H = cfg.names.attrHeader;   // per-build attribute prefix, e.g. "Asset-"
         a.putValue(H + "Build", wm.comment());
         a.putValue(H + "Notice", oneLine(corpus.poolTag()));
-        a.putValue(H + "License", oneLine(cfg.license + " (licensor: " + cfg.owner + ", channel: " + cfg.site + ", generated: " + cfg.date
-                + (cfg.recipient != null ? ", licensed to: " + cfg.recipient : "") + ")"));
+        // identity attrs: license name VERBATIM from config (quotable, matches decrys.txt header);
+        // the surrounding facts move to their own attributes instead of parenthetical decoration
+        a.putValue(H + "License", oneLine(cfg.license));
+        a.putValue(H + "Licensor", oneLine(cfg.owner));
+        a.putValue(H + "Channel", oneLine(cfg.site));
+        a.putValue(H + "Generated", oneLine(cfg.date));
+        if (cfg.recipient != null) a.putValue(H + "Licensed-To", oneLine(cfg.recipient));
+        a.putValue(H + "Product-Identity", oneLine(corpus.product() + " @ " + corpus.store()
+                + " | " + corpus.price() + " | terms: " + cfg.license));
         a.putValue(H + "Product", oneLine(corpus.product()));
         a.putValue(H + "Storefront", oneLine(corpus.store()));
         a.putValue(H + "Price", oneLine(corpus.price()));

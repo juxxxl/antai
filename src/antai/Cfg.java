@@ -71,6 +71,8 @@ public class Cfg {
     public String watermarkMode;   // --watermark sha|long (null -> long): 4-byte legacy id vs 8-byte wide id
     public String recipient;       // --recipient <id>: bound into watermark bits + visible provenance text
     public Path signingKey;        // --signing-key <pkcs8-pem>: Ed25519 manifest signature in the output jar
+    public Path licenseText;       // --license-text <file>: verbatim license body instead of the generated skeleton
+    public int guiPort;            // --port for the gui command (0 = ephemeral loopback port)
     public boolean quiet;
     public final List<String> keep = new ArrayList<>();
     public long maxAddedBytes = 48L * 1024 * 1024; // safety cap on generated volume
@@ -265,6 +267,12 @@ public class Cfg {
             case "watermark" -> watermarkMode = str(k, v).toLowerCase(Locale.ROOT);
             case "recipient" -> recipient = str(k, v).trim();
             case "signingkey" -> signingKey = Path.of(str(k, v));
+            case "licensetext" -> licenseText = Path.of(str(k, v));
+            case "port", "guiport" -> {
+                try { guiPort = Integer.parseInt(str(k, v).trim()); }
+                catch (NumberFormatException bad) { throw new IllegalArgumentException("--port wants a number, got: " + v); }
+                if (guiPort < 0 || guiPort > 65535) throw new IllegalArgumentException("--port out of range: " + guiPort);
+            }
             case "quiet" -> quiet = v == null || bool(k, v, true);
             default -> throw new IllegalArgumentException("unknown option: " + key
                     + " (see `antai help`; config keys accept e.g. website, flood, norename, maxentries, maxclasssize)");

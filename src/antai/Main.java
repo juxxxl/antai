@@ -84,6 +84,10 @@ public final class Main {
                 if (positional1 == null) throw new IllegalArgumentException("usage: antai emit <out-dir> [options]");
                 emit(cfg, positional1);
             }
+            case "gui" -> {
+                Gui g = Gui.start(cfg.guiPort);
+                Thread.currentThread().join();   // serve until killed; daemon executor never blocks exit on its own
+            }
             case "version" -> System.out.println("antai " + versionString()
                     + " — anti-AI tampering hardener for Java jars");
             default -> { help(); System.exit(1); }
@@ -263,6 +267,7 @@ public final class Main {
                   antai payloads                               dump the directive corpus families
                   antai emit <dir> [options]                   write the decoy docs stack standalone
                   antai selftest [--keep-temp]                 end-to-end self verification
+                  antai gui [--port <n>]                       local web UI on 127.0.0.1 (port 0 = ephemeral)
                   antai version | --version                    print version
 
                 config keys and CLI flags are the same language, and every key also accepts
@@ -301,6 +306,8 @@ public final class Main {
                   --watermark sha|long  watermark width: 4-byte legacy id or 8-byte seed+build id (default long)
                   --recipient <id>      per-customer id bound into watermark bits + rcpt tag (leak attribution)
                   --signing-key <pem>   Ed25519 PKCS#8 private key: signs MANIFEST.MF (see signing notes)
+                  --license-text <f>    verbatim license body file (replaces the generated EULA skeleton)
+                  --port <n>            gui command: TCP port on 127.0.0.1 (0 = ephemeral, default)
                   --max-entries <n>     cap total output zip entries incl. generated (0 = unlimited)
                   --max-class-size <n>  skip weave/slop on classes over n bytes (0 = unlimited)
                   --max-added-bytes <n> cap on generated volume (default 48 MB)

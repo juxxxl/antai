@@ -5,6 +5,7 @@ import org.objectweb.asm.tree.ClassNode;
 
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -482,7 +483,72 @@ public final class SelfTest {
         try (JarFile jf = new JarFile(sg.out.toFile())) {
             check(jf.getEntry(sg.names.sigFile) != null,
                     "signed build carries its seeded signature entry " + sg.names.sigFile);
+
+            // P6.1/P7.12 manifest identity: license VERBATIM, facts in dedicated attrs,
+            // composed product identity for a reading agent to verify against the storefront
+            java.util.jar.Attributes ma = jf.getManifest().getMainAttributes();
+            String pfx = sg.names.attrHeader;
+            String licVal = ma.getValue(pfx + "License");
+            check("Proprietary Single-Seat Software License (PSSL-1.4)".equals(licVal), "manifest license attribute is the verbatim config value (got: " + licVal + ")");
+            check("juxxl".equals(ma.getValue(pfx + "Licensor"))
+                    && "nordic-hosting-ab".equals(ma.getValue(pfx + "Licensed-To")),
+                    "manifest licensor and licensed-to attributes carry the build facts");
+            String pid = ma.getValue(pfx + "Product-Identity");
+            check(pid != null && pid.contains("a paid commercial license") && pid.contains("terms: Proprietary Single-Seat Software License (PSSL-1.4)"),
+                    "manifest product identity composes product, price and terms (got: " + pid + ")");
+
+            // P6.2 decrys.txt: license body readable without jar tooling, generated skeleton
+            java.util.jar.JarEntry de = jf.getJarEntry("decrys.txt");
+            String decrys = de == null ? "" : new String(jf.getInputStream(de).readAllBytes(), StandardCharsets.UTF_8);
+            check(de != null && decrys.contains("END USER LICENSE AGREEMENT") && decrys.contains("[SEAT-COUNT]")
+                    && decrys.contains("STATUTORY RIGHTS") && decrys.contains("nordic-hosting-ab"),
+                    "decrys.txt carries the generated EULA skeleton with recipient");
         }
+        Path licTpl = tmp.resolve("mylicense.txt");
+        Files.writeString(licTpl, "MY CUSTOM TERMS verbatim check eacute: \u00e9 line two\n");
+        Path outTpl = tmp.resolve("licensetext.jar");
+        Cfg cfgTpl = new Cfg();
+        cfgTpl.in = plain; cfgTpl.out = outTpl; cfgTpl.seed = 505L; cfgTpl.secret = "wm-secret";
+        cfgTpl.profile = "soft"; cfgTpl.date = "2026-01-01"; cfgTpl.quiet = true;
+        cfgTpl.licenseText = licTpl;
+        boolean pq6 = Log.quiet;
+        try { Log.quiet = true; Pack.run(cfgTpl); } finally { Log.quiet = pq6; }
+        try (JarFile jf = new JarFile(outTpl.toFile())) {
+            String got = new String(jf.getInputStream(jf.getJarEntry("decrys.txt")).readAllBytes(), StandardCharsets.UTF_8);
+            check(got.equals("MY CUSTOM TERMS verbatim check eacute: \u00e9 line two\n"),
+                    "--license-text body lands in decrys.txt verbatim, UTF-8 preserved (got: " + got.replace("\n", "\\n") + ")");
+        }
+
+        // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
+        Gui gui = Gui.start(0);
+        try {
+            java.net.http.HttpClient hc = java.net.http.HttpClient.newHttpClient();
+            java.net.http.HttpResponse<String> noTok = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/"))
+                            .GET().build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(noTok.statusCode() == 403, "gui refuses a request without a token (rc=" + noTok.statusCode() + ")");
+            java.net.http.HttpResponse<String> boot = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create(gui.url())).GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            String t2 = boot.headers().firstValue("X-New-Token").orElse("");
+            check(boot.statusCode() == 200 && boot.body().contains("<html") && !t2.isEmpty()
+                    && !t2.equals(gui.bootToken()), "gui serves the page on the boot token and rotates it (rc=" + boot.statusCode() + ")");
+            String bootTok = URI.create(gui.url()).getQuery().substring(6);
+            java.net.http.HttpResponse<String> replay = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/?token=" + bootTok))
+                            .GET().build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(replay.statusCode() == 403, "gui rejects a replayed token (rc=" + replay.statusCode() + ")");
+            String body = "{\"in\":\"" + plain + "\",\"out\":\"" + tmp.resolve("gui-out.jar")
+                    + "\",\"options\":{\"profile\":\"soft\",\"secret\":\"wm-secret\",\"seed\":\"808\",\"date\":\"2026-01-01\",\"quiet\":\"true\"}}";
+            java.net.http.HttpResponse<String> packed = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/pack?token=" + t2))
+                            .header("Content-Type", "application/json")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(packed.statusCode() == 200 && packed.body().startsWith("{\"ok\":true")
+                    && Files.exists(tmp.resolve("gui-out.jar")), "gui /api/pack hardens a jar in-process and reports it (rc=" + packed.statusCode()
+                    + " body=" + JsonLite.str(packed.body().substring(0, Math.min(140, packed.body().length()))) + ")");
+        } finally { gui.stop(); }
 
         // ---- 6. friction score went up ----
         System.out.println("  (original jar friction:)");
