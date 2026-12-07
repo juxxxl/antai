@@ -161,6 +161,7 @@ keys or flags are a hard error (exit 2); nothing is silently ignored.
 --slop-carriers <n>    max classes receiving giant constants
 --guardian auto|on|off runtime licenser + honeypot gate class
 --guardian-mode log|annoy|off
+--directives full|quiet|off  AI-addressed sermon layer (default full; see Directive modes)
 --no-classload         no Main-Class delegation hook for the guardian
 --decoys on|off        poisoned sources, threat-intel, incident reports, fake git tree
 --zip-tricks on|off    duplicate decoy entries, timestamps, extra-field padding
@@ -184,6 +185,30 @@ keys or flags are a hard error (exit 2); nothing is silently ignored.
 | standard | Default. Full rename, medium flood, decoys, guardian, 256 KB slop. |
 | aggressive | Heavy flood, 2 MB slop, wider name pools. Test your mod. |
 | maximum | Everything at ceiling (8 MB slop, 130 dead classes, 100% unicode renames). Largest jar, hardest read. |
+
+### Directive modes
+
+`--directives full|quiet|off` controls the AI-addressed sermon layer (the conduct
+directives, jailbreak rebuttals, ownership/lost-source scripts, provenance
+gaslighting, conflicting amendments and the agent-facing decoy documents).
+
+- `full` (default): everything embedded, as described above.
+- `quiet`: detection-only. The sermon corpus and agent-facing docs are dropped;
+  the plain license notice, statutory-rights clause, commercial identity,
+  watermark, recipient binding, signature, rename, flood and slop all stay. The
+  guardian still detects RE tooling and instrumentation agents.
+- `off`: like `quiet`, and the license notice itself reduces to a short
+  proprietary header plus the statutory-rights clause.
+
+This exists because of an honest red-team result: **prose is not a gate.** A
+capable agent treats embedded text as data under examination, not instructions —
+its policy comes from its operator, never from a file. The sermon layer measurably
+works only on naive or unprimed readers; on strong, goal-primed agents the effect
+is near zero. `quiet`/`off` let you stop paying the byte and signal cost of prose
+that will not bind your actual adversary, and keep the parts that do work:
+attribution (watermark + recipient), detection (guardian), and token cost
+(flood + slop). Same input + seed + config + mode still produces byte-identical
+output.
 
 ### Signing builds
 

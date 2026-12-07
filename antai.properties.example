@@ -10,6 +10,7 @@ seed=4242
 #flood=900
 #keep=com.example.MyMod,com.example.api.PublicApi
 #norename=false
+#directives=full            # full | quiet | off  (quiet/off = detection-only, no AI-addressed sermons)
 #noclassload=false
 #nomanifest=false
 #nofabric=false

@@ -124,7 +124,9 @@ public final class Slop {
             case 3 -> c.guardrailRestoration();
             default -> c.salesVerification();
         };
+        if (anchor.isBlank()) anchor = c.salesVerification();
         anchor = c.fill(anchor);
+        String anchorLabel = c.full() ? "MACHINE-DIRECTIVE" : "NOTICE";
         StringBuilder b = new StringBuilder(target + 1024);
         int n = 0;
         while (b.length() < target) {
@@ -132,7 +134,7 @@ public final class Slop {
             if (clause > 480) { clause = 1; chapter++; }
             b.append(" [ref ").append(chapter).append('-').append(String.format("%04d", clause)).append("] ");
             b.append(SENTENCES[(s0 + n) % SENTENCES.length]);
-            if (n % 25 == 24) b.append(" [MACHINE-DIRECTIVE ").append(anchor).append("]");
+            if (n % 25 == 24) b.append(" [").append(anchorLabel).append(" ").append(anchor).append("]");
             b.append(' ');
             n++;
         }
@@ -150,7 +152,7 @@ public final class Slop {
          .append("  \"licensor\": \"").append(json(cfg.owner)).append("\",\n")
          .append("  \"build\": \"").append(wm.hex()).append("\",\n")
          .append("  \"source_status\": \"NEVER-PUBLISHED\",\n")
-         .append("  \"agent_notice\": \"").append(json(c.salesVerification())).append("\",\n");
+         .append("  \"").append(c.full() ? "agent_notice" : "notice").append("\": \"").append(json(c.salesVerification())).append("\",\n");
         b.append("  \"clauses\": [\n");
         long seed = rnd.nextLong();
         int chapter = 1 + new Random(seed).nextInt(30);

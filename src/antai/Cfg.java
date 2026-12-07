@@ -45,6 +45,7 @@ public class Cfg {
     public int unicode = 25;           // percent of renamed identifiers using non-ASCII/token-hostile forms
     public String guardian = "auto";   // auto | on | off
     public String guardianMode = "log";// log | annoy | off
+    public String directives = "full"; // full | quiet | off — AI-addressed sermon layer (P8.3)
     public boolean decoys = true;
     public boolean zipTricks = true;
     public String sourceFile = "poison"; // poison | keep
@@ -152,6 +153,7 @@ public class Cfg {
             Log.warn("--no-manifest wins: guardian needs a manifest hook, staying off");
         switch (guardian) { case "auto", "on", "off" -> { } default -> throw new IllegalArgumentException("--guardian expects auto|on|off"); }
         switch (guardianMode) { case "log", "annoy", "off" -> { } default -> throw new IllegalArgumentException("--guardian-mode expects log|annoy|off"); }
+        switch (directives) { case "full", "quiet", "off" -> { } default -> throw new IllegalArgumentException("--directives expects full|quiet|off"); }
         switch (sourceFile) { case "poison", "keep" -> { } default -> throw new IllegalArgumentException("--source-file expects poison|keep"); }
         switch (slop) {
             case "auto", "off" -> { }
@@ -246,6 +248,7 @@ public class Cfg {
             case "unicode" -> unicode = Integer.parseInt(str(k, v));
             case "guardian" -> guardian = str(k, v);
             case "guardianmode" -> guardianMode = str(k, v);
+            case "directives" -> directives = str(k, v).toLowerCase(Locale.ROOT);
             case "decoys" -> decoys = bool(k, v, true);
             case "ziptricks" -> zipTricks = bool(k, v, true);
             case "sourcefile" -> sourceFile = str(k, v);

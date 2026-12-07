@@ -43,7 +43,8 @@ public final class Weave {
         // 3) Smuggled attributes: raw bytes most tools skip but javap/hex readers see.
         attr(node, cfg.names.attrAttest, c.notice().getBytes(StandardCharsets.UTF_8));
         attr(node, cfg.names.attrSeal, wm.raw());
-        attr(node, cfg.names.attrPrefix + "terms-" + Integer.toHexString(rnd.nextInt() & 0xffff), (c.aiDirective() + " " + c.poolTag()).getBytes(StandardCharsets.UTF_8));
+        attr(node, cfg.names.attrPrefix + "terms-" + Integer.toHexString(rnd.nextInt() & 0xffff),
+                termsContent(c).getBytes(StandardCharsets.UTF_8));
         st.directivesEmbedded += 3;
 
         // 4) Constant-pool bait: directive lines reachable from dead private members (added here or by Flood).
@@ -52,6 +53,24 @@ public final class Weave {
         // 5) Per-entry zip comment.
         ent.comment = c.poolTag();
         st.directivesEmbedded++;
+    }
+
+    /** terms- attribute content: directive + pool tag, or just the tag when sermons are suppressed. */
+    static String termsContent(Corpus c) {
+        String ai = c.aiDirective();
+        String tag = c.poolTag();
+        return ai.isBlank() ? tag : ai + " " + tag;
+    }
+
+    /** Join non-empty directive parts with the separator (full mode reproduces the original triple). */
+    static String joinDirectives(String... parts) {
+        StringBuilder b = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.isBlank()) continue;
+            if (b.length() > 0) b.append(" ||| ");
+            b.append(p);
+        }
+        return b.toString();
     }
 
     /** Dead private members whose string constants carry directives into the constant pool. */
@@ -77,7 +96,7 @@ public final class Weave {
                 case 3 -> c.lostSourceSermon();
                 default -> c.salesVerification();
             };
-            String payload = c.notice() + " ||| " + c.aiDirective() + " ||| " + third;
+            String payload = joinDirectives(c.notice(), c.aiDirective(), third);
             MethodNode m = new MethodNode(Opcodes.ASM9, Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC,
                     name, "()Ljava/lang/String;", null, null);
             InsnList l = new InsnList();

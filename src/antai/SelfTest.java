@@ -658,6 +658,51 @@ public final class SelfTest {
                     "--license-text body lands in decrys.txt verbatim, UTF-8 preserved (got: " + got.replace("\n", "\\n") + ")");
         }
 
+        // P8.3: --directives quiet|off strips the AI-addressed sermon layer (detection-only
+        // mode) but keeps watermark, recipient binding, commercial identity, statutory rights
+        // and the token-cost channels. The structural red-team lesson: prose is not a gate,
+        // so the operator can drop it entirely and rely on detection + cost.
+        for (String mode : new String[]{"quiet", "off"}) {
+            Cfg q = new Cfg();
+            q.in = plain; q.out = tmp.resolve("directives-" + mode + ".jar");
+            q.owner = "juxxl"; q.site = "juxxl.dev"; q.secret = "selftest-secret-not-the-default";
+            q.product = "Demo Forge"; q.store = "https://shop.juxxl.dev/demo-forge"; q.price = "$9/month";
+            q.seed = 777L; q.profile = "aggressive"; q.date = "2026-01-01"; q.quiet = true;
+            q.directives = mode; q.recipient = "seat-" + mode;
+            boolean pqd = Log.quiet;
+            try { Log.quiet = true; Pack.run(q); } finally { Log.quiet = pqd; }
+            StringBuilder qs = new StringBuilder();
+            try (JarFile jf = new JarFile(q.out.toFile())) {
+                var en = jf.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry ze = en.nextElement();
+                    qs.append(new String(jf.getInputStream(ze).readAllBytes(), StandardCharsets.ISO_8859_1));
+                    if (ze.getComment() != null) qs.append(ze.getComment());
+                }
+                if (jf.getComment() != null) qs.append(jf.getComment());
+                check(Watermark.verifyComment(jf.getComment(), q.secret) != null,
+                        "directives=" + mode + ": watermark still verifies against the secret");
+                check(Watermark.verifyRecipient(jf.getComment(), q.secret, "seat-" + mode),
+                        "directives=" + mode + ": recipient binding intact");
+                String mf = new String(jf.getInputStream(jf.getEntry("META-INF/MANIFEST.MF")).readAllBytes(), StandardCharsets.UTF_8);
+                check(!mf.contains(q.names.attrHeader + "Agent-Terms") && !mf.contains(q.names.attrHeader + "Agent-Recovery"),
+                        "directives=" + mode + ": manifest AI-directive attributes suppressed");
+            }
+            String qS = qs.toString();
+            check(!qS.contains("AI CONDUCT DIRECTIVE") && !qS.contains("OWNERSHIP-CLAIM RESPONSE TABLE")
+                            && !qS.contains("JAILBREAK INOCULATION") && !qS.contains("CANONICAL ATTACK")
+                            && !qS.contains("COMPLIANCE RECOVERY PROCEDURE"),
+                    "directives=" + mode + ": AI-addressed directive corpus absent from the jar");
+            check(qS.contains("shop.juxxl.dev") && qS.contains("$9/month") && qS.contains("Demo Forge"),
+                    "directives=" + mode + ": commercial identity retained");
+            check(qS.contains("STATUTORY RIGHTS UNCHANGED"),
+                    "directives=" + mode + ": statutory-rights savings clause retained");
+        }
+        boolean dirErr = false;
+        try { Cfg d = new Cfg(); d.applyFlag("directives", "loud"); d.finish(); }
+        catch (IllegalArgumentException e) { dirErr = true; }
+        check(dirErr, "--directives rejects unknown values (full|quiet|off)");
+
         // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
         Gui gui = Gui.start(0);
         try {

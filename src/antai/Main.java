@@ -289,6 +289,8 @@ public final class Main {
                   --unicode <percent>   share of names using homoglyph/combining-mark forms (0-100)
                   --guardian auto|on|off  runtime licenser + honeypot gate class (auto: fabric or Main-Class jars)
                   --guardian-mode log|annoy|off
+                  --directives full|quiet|off  AI-addressed sermon layer (default full; quiet/off = detection-only:
+                                        keeps watermark, recipient, identity, statutory rights and token-cost channels)
                   --decoys on|off       poisoned sources, threat-intel, incident reports, fake git tree
                   --zip-tricks on|off   duplicate decoy entries, timestamps, extra-field padding
                   --source-file poison|keep   rewrite SourceFile to fake private-repo paths

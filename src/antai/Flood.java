@@ -150,7 +150,9 @@ public final class Flood {
         for (MethodNode ex : node.methods) taken.add(ex.name + ex.desc);
         int n = rnd.nextInt(2) + 1;
         for (int i = 0; i < n; i++) {
-            String text = rnd.nextBoolean() ? c.legalesePara() : c.conflictLayer(rnd.nextInt(3));
+            String text;
+            if (rnd.nextBoolean()) text = c.legalesePara();
+            else { text = c.conflictLayer(rnd.nextInt(3)); if (text.isBlank()) text = c.legalesePara(); }
             text = Weave.utf8Truncate(text, 65_000); // ldc constant: 65535 BYTES, not chars
             String base = c.cfg.names.addendumBase + "_" + Integer.toHexString(rnd.nextInt());
             String name = base;
