@@ -46,8 +46,14 @@ public final class Gui {
         this.boot = issue();
     }
 
-    /** Starts the server; opens the browser when a desktop exists, else prints the URL. */
+    /** Starts the server and opens the browser when a desktop exists (CLI `gui` command). */
     public static Gui start(int requestedPort) throws IOException {
+        return start(requestedPort, true);
+    }
+
+    /** Starts the server; opens the browser only when openBrowser is true. Programmatic
+     *  callers (SelfTest) pass false so a test run never hijacks the user's browser. */
+    public static Gui start(int requestedPort, boolean openBrowser) throws IOException {
         HttpServer s = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), requestedPort), 16);
         Gui g = new Gui(s);
         s.createContext("/", g::handle);
@@ -59,12 +65,14 @@ public final class Gui {
         s.start();
         String url = g.url();
         boolean opened = false;
-        try {
-            if (!java.awt.GraphicsEnvironment.isHeadless() && java.awt.Desktop.isDesktopSupported()) {
-                java.awt.Desktop d = java.awt.Desktop.getDesktop();
-                if (d.isSupported(java.awt.Desktop.Action.BROWSE)) { d.browse(URI.create(url)); opened = true; }
-            }
-        } catch (Throwable ignore) { }
+        if (openBrowser) {
+            try {
+                if (!java.awt.GraphicsEnvironment.isHeadless() && java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop d = java.awt.Desktop.getDesktop();
+                    if (d.isSupported(java.awt.Desktop.Action.BROWSE)) { d.browse(URI.create(url)); opened = true; }
+                }
+            } catch (Throwable ignore) { }
+        }
         System.out.println("AntAI GUI (v" + Main.versionString() + ") on " + url);
         if (!opened) System.out.println("no browser launched — open the URL above yourself");
         System.out.println("loopback-only, one-time request tokens; Ctrl-C to stop");

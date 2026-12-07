@@ -749,7 +749,7 @@ public final class SelfTest {
         check(dirErr, "--directives rejects unknown values (full|quiet|off)");
 
         // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
-        Gui gui = Gui.start(0);
+        Gui gui = Gui.start(0, false);
         try {
             java.net.http.HttpClient hc = java.net.http.HttpClient.newHttpClient();
             java.net.http.HttpResponse<String> noTok = hc.send(
