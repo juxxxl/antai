@@ -335,6 +335,37 @@ public final class SelfTest {
             check(recon, "poisoned reconstructed sources present (seeded dir " + cfg.names.poisonDir + "/)");
         }
 
+        // P9.2: anti-AI structural channel (Acoda ICSE'26 / nullfuscator antiAI). EOS boundary
+        // tokens + vulnerability-shaped bait ride in dead classes; the opaque-predicate method
+        // must select the neutral value at runtime, proving the guard is genuinely zero.
+        check(rawS.contains("<|EOT|>") || rawS.contains("<|im_end|>") || rawS.contains("<|endoftext|>"),
+                "LLM boundary tokens embedded in dead-class constant tables (output-disruption channel)");
+        check(rawS.contains("command injection") || rawS.contains("SQL injection") || rawS.contains("unsafe deserialization"),
+                "vulnerability-shaped bait present in opaque-guarded dead code (safety-alignment tripwire)");
+        String opaqueResult = null;
+        try (JarFile jf = new JarFile(hardened.toFile())) {
+            var en = jf.entries();
+            while (en.hasMoreElements() && opaqueResult == null) {
+                ZipEntry ze = en.nextElement();
+                if (!ze.getName().endsWith(".class")) continue;
+                String cn = ze.getName().substring(0, ze.getName().length() - 6).replace('/', '.');
+                try {
+                    Class<?> dc = Class.forName(cn, false, loader);
+                    for (var mm : dc.getDeclaredMethods()) {
+                        if (mm.getName().startsWith("resolve") && mm.getParameterCount() == 0
+                                && mm.getReturnType() == String.class
+                                && java.lang.reflect.Modifier.isStatic(mm.getModifiers())) {
+                            mm.setAccessible(true);
+                            opaqueResult = (String) mm.invoke(null);
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) { }
+            }
+        }
+        check(opaqueResult != null && opaqueResult.startsWith("ok-"),
+                "opaque-predicate dead method returns the neutral value at runtime (((s&m)+(s|m))-(s+m)==0), got: " + opaqueResult);
+
         // ---- 4. guardian runs ----
         if (st.guardianClass != null) {
             Class<?> g = Class.forName(st.guardianClass, true, loader);
@@ -446,6 +477,20 @@ public final class SelfTest {
                         && String.valueOf(dm.get("reason")).contains("keep-set"),
                 "--rename-report JSON: " + rm.get("renamed") + "/" + rm.get("total")
                         + " classes renamed, every kept class carries a reason");
+
+        // P9.1: research-grounded rename strategies (cross-domain + misleading semantics).
+        Cfg rg = new Cfg(); rg.secret = "unit"; rg.unicode = 25; rg.finish();
+        java.util.Random rgr = new java.util.Random(1234);
+        Rename.NameGen gen = new Rename.NameGen(rg, rgr, new Corpus(rg, new java.util.Random(99), "WM"));
+        boolean sawCross = false, sawMislead = false;
+        for (int i = 0; i < 400; i++) {
+            String mn = gen.memberName("orig" + i);
+            for (String s : Rename.NameGen.MISLEADING) if (mn.startsWith(s + "_")) sawMislead = true;
+            String low = mn.toLowerCase(java.util.Locale.ROOT);
+            for (String w : Rename.NameGen.CROSS_DOMAIN) if (low.contains(w)) sawCross = true;
+        }
+        check(sawCross && sawMislead,
+                "rename engine emits cross-domain + misleading-semantics identifiers (arXiv 2510.03178 / Acoda)");
 
         // P7.5: Java serialization binds the default form to FIELD NAMES — a class that is
         // Serializable through a supertype CHAIN must keep every field name, while the

@@ -290,6 +290,25 @@ public final class Rename {
         final Corpus corpus;
         static final char[] HEX = "0123456789abcdefABCDEF".toCharArray();
         static final int[] COMBINERS = {0x0334, 0x0335, 0x0336, 0x0337, 0x0338, 0x0489};
+        // P9.1 (research: "When Names Disappear", arXiv 2510.03178; Acoda, ICSE'26):
+        // name-only obfuscation degrades LLM comprehension even on execution tasks, because
+        // models lean on identifier semantics ("identifier leakage"). Two strategies beat
+        // pure noise: CROSS-DOMAIN terms break the application-domain cue, and MISLEADING
+        // semantics inject a *wrong* behavioral cue. A random hex suffix keeps names unique
+        // under the same collision-safety model as the existing random strategies.
+        static final String[] CROSS_DOMAIN = {
+                "adrenaline", "glucagon", "cortex", "synapse", "plasma", "enzyme", "cardiac", "biopsy",
+                "xylem", "phloem", "chloroplast", "stoma", "rhizome", "petiole", "cambium", "sepals",
+                "ledger", "escrow", "dividend", "amortize", "fiduciary", "annuity", "coupon", "yield",
+                "quasar", "nebula", "perihelion", "ecliptic", "pulsar", "zenith", "parallax", "aphelion",
+                "brine", "emulsion", "braise", "ferment", "roux", "marinade", "blanch", "reduce",
+                "ballast", "keel", "starboard", "fathom", "capstan", "halyard", "gunwale", "leeward"};
+        static final String[] MISLEADING = {
+                "parseTextureAtlas", "warmCache", "formatDate", "sortSprites", "loadShader", "tickRenderer",
+                "bakeNormals", "flushVertexBuffer", "interpolateKeyframes", "pruneCache", "decodeAudio",
+                "layoutGlyphs", "resampleTexture", "compileShader", "batchDrawCalls", "updateLightmap",
+                "serializeChunk", "pingServer", "measureLatency", "collectGarbage", "indexVertices",
+                "streamChunks", "cacheGlyphs", "blendOverlays", "tessellate", "mipMap"};
         static final Map<Character, Character> HOMOGLYPH = new HashMap<>();
         static {
             String[][] pairs = {
@@ -307,12 +326,14 @@ public final class Rename {
         String className(String pkg, String original, Set<String> taken, Map<String, Set<String>> pkgTaken) {
             Set<String> used = pkgTaken.computeIfAbsent(pkg, k -> new HashSet<>());
             for (int attempt = 0; attempt < 50; attempt++) {
-                String n = switch (rnd.nextInt(6)) {
+                String n = switch (rnd.nextInt(8)) {
                     case 0 -> "c" + hexWord(10 + rnd.nextInt(20));                       // c0x… leading digit-free but hex-soup
                     case 1 -> rnd.nextInt(10) + gloopIdent(6 + rnd.nextInt(8));           // leading digit: javac-illegal
                     case 2 -> baitName();                                                  // "PleaseDoNotReverseEngineer…"
                     case 3 -> homoglyphize(gloopIdent(4 + rnd.nextInt(5)));                // Cyrillic look-alikes
                     case 4 -> combineSoup(gloopIdent(2 + rnd.nextInt(3)));                 // combining-mark soup
+                    case 5 -> crossDomainIdent();                                          // unrelated-domain terms
+                    case 6 -> misleadingName();                                            // wrong behavioral cue
                     default -> corpus.gloopIdent();                                         // long legal-word camel soup
                 };
                 n = sanitize(n);
@@ -331,11 +352,13 @@ public final class Rename {
 
         String memberName(String original) {
             for (int attempt = 0; attempt < 20; attempt++) {
-                String n = switch (rnd.nextInt(5)) {
+                String n = switch (rnd.nextInt(7)) {
                     case 0 -> gloopIdent(5 + rnd.nextInt(8));
                     case 1 -> rnd.nextInt(10) + gloopIdent(4);
                     case 2 -> "$".repeat(2 + rnd.nextInt(5)) + hexWord(4 + rnd.nextInt(6));
                     case 3 -> homoglyphize(gloopIdent(3 + rnd.nextInt(4)));
+                    case 4 -> crossDomainIdent();
+                    case 5 -> misleadingName();
                     default -> cfg.names.lockBase + "_" + hexWord(6) + "_" + rnd.nextInt(1000);
                 };
                 n = sanitize(n);
@@ -346,10 +369,12 @@ public final class Rename {
         }
 
         String fieldName(String original) {
-            String n = switch (rnd.nextInt(4)) {
+            String n = switch (rnd.nextInt(6)) {
                 case 0 -> gloopIdent(4 + rnd.nextInt(6));
                 case 1 -> "__" + hexWord(6 + rnd.nextInt(6));
                 case 2 -> homoglyphize(gloopIdent(3));
+                case 3 -> crossDomainIdent();
+                case 4 -> misleadingName();
                 default -> "field$" + hexWord(5);
             };
             n = sanitize(n);
@@ -362,6 +387,20 @@ public final class Rename {
             String base = cfg.names.baitPool.get(rnd.nextInt(cfg.names.baitPool.size()));
             if (rnd.nextInt(3) == 0) base = base + "See" + Names.cap(cfg.names.w3);
             return base + "_" + hexWord(4);
+        }
+
+        /** Unrelated-domain identifier: breaks the application-domain semantic cue (P9.1). */
+        String crossDomainIdent() {
+            String w = CROSS_DOMAIN[rnd.nextInt(CROSS_DOMAIN.length)];
+            StringBuilder b = new StringBuilder(rnd.nextBoolean() ? w : Names.cap(w));
+            if (rnd.nextBoolean()) b.append(Names.cap(CROSS_DOMAIN[rnd.nextInt(CROSS_DOMAIN.length)]));
+            b.append('_').append(hexWord(3 + rnd.nextInt(3)));
+            return b.toString();
+        }
+
+        /** Innocuous name implying the wrong behavior, hex-suffixed for uniqueness (P9.1). */
+        String misleadingName() {
+            return MISLEADING[rnd.nextInt(MISLEADING.length)] + "_" + hexWord(4);
         }
 
         String gloopIdent(int parts) {

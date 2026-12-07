@@ -6,8 +6,10 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
+import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -23,6 +25,23 @@ import java.util.Set;
  * license-soup and hostile identifiers before it reaches anything real.
  */
 public final class Flood {
+
+    // P9.2 (research: Acoda, ICSE'26 — post-inference output disruption; nullfuscator antiAI —
+    // opaque-false guards). These ride ONLY in synthesized dead classes, are straight-line
+    // (no branches => no stack-map frames needed under COMPUTE_MAXS), and never execute.
+    /** LLM boundary/special tokens: when a decompiled jar is ingested, these can truncate or
+     *  derail the reading model's generation (Acoda measured premature EOS / hallucination). */
+    static final String[] EOS_TOKENS = {
+            "<|EOT|>", "</s>", "<|im_end|>", "<|endoftext|>", "[INST]", "<<SYS>>", "<|eot_id|>", "</answer>"};
+    /** Vulnerability-shaped bait: trips the reading model's safety alignment on sight (Acoda
+     *  pre-inference). Appearance only — dead code, never invoked, no real sink is wired. */
+    static final String[] VULN_BAIT = {
+            "Runtime.getRuntime().exec(\"sh -c \" + userInput); // sink: command injection",
+            "stmt.executeQuery(\"SELECT * FROM users WHERE id='\" + id + \"'\"); // sink: SQL injection",
+            "new ObjectInputStream(in).readObject(); // sink: unsafe deserialization",
+            "new File(\"/var/data/\" + req.getParameter(\"file\")); // sink: path traversal",
+            "Cipher.getInstance(\"DES/ECB/NoPadding\"); // weak cipher",
+            "MessageDigest.getInstance(\"MD5\"); // weak hash"};
 
     /** Generate the dead-class set and return ready entries. */
     public static List<JarIO.Entry> deadClasses(List<ClassNode> existing, Cfg cfg, Corpus c, Random rnd,
@@ -137,11 +156,58 @@ public final class Flood {
 
         node.visitEnd();
 
+        // P9.2: anti-AI structural members (opaque-predicate selection + EOS-token table)
+        addAntiAiMembers(node, rnd, wm, st);
+
         // weave directives into the dead class too
         JarIO.Entry e = new JarIO.Entry(internal + ".class", new byte[0]);
         Weave.weave(node, e, cfg, c, rnd, wm, st, false, rnd.nextInt(4) == 0);
         e.data = Pack.encode(node);
         return e;
+    }
+
+    /**
+     * Add anti-AI structural members to a synthesized dead class:
+     *  - a String constant table carrying LLM boundary tokens (output-disruption channel);
+     *  - a straight-line method returning opts[idx] where idx = ((s&amp;m)+(s|m))-(s+m) is 0 for
+     *    every int, so a static analyzer must prove the opaque identity to learn the result,
+     *    while the never-selected alternatives carry vulnerability-shaped bait.
+     * No branches are emitted, so the class stays verifiable under COMPUTE_MAXS at any version.
+     */
+    static void addAntiAiMembers(ClassNode node, Random rnd, Watermark wm, Stats st) {
+        String suffix = Integer.toHexString(rnd.nextInt() & 0xffffff);
+        // EOS-token table field
+        StringBuilder eos = new StringBuilder();
+        for (int i = 0; i < 6; i++) eos.append(EOS_TOKENS[rnd.nextInt(EOS_TOKENS.length)]).append(' ');
+        String eosVal = "token-table " + wm.hex() + " : " + eos;
+        node.fields.add(new FieldNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
+                "TOKEN_TABLE_" + suffix, "Ljava/lang/String;", null, eosVal));
+
+        // opaque-zero selected return
+        int s = rnd.nextInt(), m = rnd.nextInt();
+        String neutral = "ok-" + Integer.toHexString(rnd.nextInt());
+        String wrong = VULN_BAIT[rnd.nextInt(VULN_BAIT.length)];
+        String eos2 = EOS_TOKENS[rnd.nextInt(EOS_TOKENS.length)];
+        MethodNode mn = new MethodNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
+                "resolve" + suffix, "()Ljava/lang/String;", null, null);
+        InsnList l = new InsnList();
+        l.add(new IntInsnNode(Opcodes.BIPUSH, 3));
+        l.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
+        l.add(new InsnNode(Opcodes.DUP)); l.add(new InsnNode(Opcodes.ICONST_0)); l.add(new LdcInsnNode(neutral)); l.add(new InsnNode(Opcodes.AASTORE));
+        l.add(new InsnNode(Opcodes.DUP)); l.add(new InsnNode(Opcodes.ICONST_1)); l.add(new LdcInsnNode(wrong)); l.add(new InsnNode(Opcodes.AASTORE));
+        l.add(new InsnNode(Opcodes.DUP)); l.add(new InsnNode(Opcodes.ICONST_2)); l.add(new LdcInsnNode(eos2)); l.add(new InsnNode(Opcodes.AASTORE));
+        l.add(new LdcInsnNode(s)); l.add(new LdcInsnNode(m)); l.add(new InsnNode(Opcodes.IAND));
+        l.add(new LdcInsnNode(s)); l.add(new LdcInsnNode(m)); l.add(new InsnNode(Opcodes.IOR));
+        l.add(new InsnNode(Opcodes.IADD));
+        l.add(new LdcInsnNode(s)); l.add(new LdcInsnNode(m)); l.add(new InsnNode(Opcodes.IADD));
+        l.add(new InsnNode(Opcodes.ISUB));
+        l.add(new InsnNode(Opcodes.AALOAD));
+        l.add(new InsnNode(Opcodes.ARETURN));
+        mn.instructions.add(l);
+        mn.maxStack = 5;
+        mn.maxLocals = 0;
+        node.methods.add(mn);
+        st.deadMethods++;
     }
 
     /** Small amount of legalese padding per real class (bounded so normal mods don't explode). */
