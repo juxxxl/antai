@@ -23,8 +23,10 @@ import java.util.stream.Stream;
  * and a loud fake LicenseGate decoy. Sources are generated per-build and compiled with the
  * system Java compiler; without a compiler (bare JRE) the stage degrades gracefully.
  *
- * Guardian (fail-safe, never crashes the host): periodic probes for RE tooling classes and
- * agent/LLM environment variables; MAGIC patch-canary (non-inlined field); always logs an
+ * Guardian (fail-safe, never crashes the host): periodic probes for RE tooling classes,
+ * agent/LLM environment variables, and JVM instrumentation/debug-agent launch flags
+ * (-javaagent/-agentlib/-agentpath/-Xrunjdwp, bit 8 — the runtime-dumper crack path);
+ * MAGIC patch-canary (non-inlined field); always logs an
  * innocuous-looking "[AntaiLicenser] ... verified" line carrying the build watermark, so cracked
  * copies spam "license verified" telemetry (misleading and attributable); annoy mode adds
  * heartbeat spam once tamper-ish context is detected.
@@ -204,6 +206,13 @@ public final class Guardian {
         b.add("        try {");
         b.add("            for (String p : PROBES) if (present(p)) f |= 1;");
         b.add("            for (String e : ENVS) if (envSet(e)) f |= 2;");
+        // P8.2: the real crack surface is runtime instrumentation (a -javaagent
+        // ClassFileTransformer dumper captures the decrypted classes the VM defines).
+        // Scan the JVM launch arguments for agent/JDWP flags and raise bit 8 so the
+        // state-change line + beacon fire on the exact path a dumper uses. Launch-arg
+        // scan is the portable signal; a dynamically attached agent leaves no clean
+        // Java-side trace, so this catches the common launch-time case honestly.
+        b.add("            f |= instrumentFlags(java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments());");
         b.add("        } catch (Throwable ignored) { }");
         b.add("        if (MAGIC != MAGIC_EXPECTED) f |= 4;");
         // one line per STATE CHANGE, not one per check: 240 checks x repeated identical
@@ -237,6 +246,17 @@ public final class Guardian {
         b.add("    }");
         b.add("    private static boolean envSet(String e) {");
         b.add("        try { return System.getenv(e) != null; } catch (Throwable t) { return false; }");
+        b.add("    }");
+        // Pure, testable predicate: bit 8 iff the JVM was launched with an instrumentation
+        // or debug agent. Public so the selftest can exercise it without attaching a real agent.
+        b.add("    public static int instrumentFlags(java.util.List<String> args) {");
+        b.add("        if (args == null) return 0;");
+        b.add("        for (String a : args) {");
+        b.add("            if (a == null) continue;");
+        b.add("            if (a.startsWith(\"-javaagent\") || a.startsWith(\"-agentlib\")");
+        b.add("                    || a.startsWith(\"-agentpath\") || a.startsWith(\"-Xrunjdwp\")) return 8;");
+        b.add("        }");
+        b.add("        return 0;");
         b.add("    }");
         b.add("}");
         return String.join("\n", b) + "\n";

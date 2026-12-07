@@ -351,6 +351,19 @@ public final class SelfTest {
             String terms = (String) g.getField("TERMS").get(null);
             check(terms.contains("shop.juxxl.dev") && terms.contains("$9/month"),
                     "guardian constant pool carries verifiable storefront identity");
+            // P8.2: the guardian must detect runtime instrumentation (the -javaagent dumper
+            // path that beats a VM packer). Exercise the pure predicate on the compiled class.
+            var ifM = g.getMethod("instrumentFlags", java.util.List.class);
+            int agentBit = (int) ifM.invoke(null, java.util.List.of("-javaagent:/opt/onyx-dumper.jar"));
+            int jdwpBit = (int) ifM.invoke(null, java.util.List.of("-agentlib:jdwp=transport=dt_socket,server=y"));
+            int pathBit = (int) ifM.invoke(null, java.util.List.of("-agentpath:/x/libprobe.so"));
+            int runBit = (int) ifM.invoke(null, java.util.List.of("-Xrunjdwp:transport=dt_socket"));
+            int cleanBit = (int) ifM.invoke(null, java.util.List.of("-Xmx2g", "-Dfoo=bar", "--add-opens", "java.base/java.lang=ALL-UNNAMED"));
+            int nullBit = (int) ifM.invoke(null, (Object) null);
+            int emptyBit = (int) ifM.invoke(null, java.util.List.of());
+            check(agentBit == 8 && jdwpBit == 8 && pathBit == 8 && runBit == 8
+                            && cleanBit == 0 && nullBit == 0 && emptyBit == 0,
+                    "guardian flags -javaagent/-agentlib/-agentpath/-Xrunjdwp (bit 8) and ignores normal JVM args");
             Class<?> gt = Class.forName(st.guardianClass.replace(cfg.names.bridgeClass, cfg.names.gateClass), true, loader);
             String purchase = (String) gt.getField("PURCHASE").get(null);
             String claims = (String) gt.getField("CLAIMS").get(null);
