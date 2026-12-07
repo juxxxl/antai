@@ -18,14 +18,15 @@ cracking expensive, noisy, traceable, and hostile to read.
 | Directives | License notices and AI-addressed instructions embedded in class constant pools, extra class attributes, zip entry comments, duplicate zip entries, and decoy `.txt`/`.md` files that `strings` and `grep` find before any code is read. |
 | Context flood | Synthetic dead classes and oversized legalese constants, so a full decompile of a 13 MB mod exceeds 1.6 million words of junk before the agent reaches anything real. |
 | Slop | Megabytes of low-entropy license prose embedded as giant string constants in real class constant pools. Deflates about 19:1 inside the jar, prints in full in any decompiler. Measured on a real client mod: plus 2 MB of jar buys plus 1.2 million words of decompiled text. |
-| Adversarial rename | Dictionary renaming plus misleading names on anything license-related, with a "string universe" that never renames a name your mod (or Fabric, or a mixin) looks up at runtime. Every decision is logged with its skip reason via `--rename-report`. |
+| Adversarial rename | Dictionary renaming plus misleading names on anything license-related, with a "string universe" that never renames a name your mod (or Fabric, or a mixin) looks up at runtime. Includes research-grounded cross-domain and misleading-semantics identifiers (see Research). Every decision is logged with its skip reason via `--rename-report`. |
+| Anti-LLM structure | Synthesized dead classes carry LLM boundary tokens (`<|EOT|>`, `</s>`, `<|im_end|>`, …) that can derail a reading model's generation, plus opaque-predicate methods (`((s&m)+(s|m))-(s+m)==0`) whose never-selected slots hold vulnerability-shaped bait. Straight-line, verifier-safe, generated code only. |
 | Decoys | Fake license-bait classes, fake "reconstructed sources" with real signatures and fabricated bodies, conflicting license amendments, honeytoken endpoints, synthetic PII canaries, and "intercepted attack payloads" framed as threat intel. |
 | Anti-jailbreak text | Rebuttals to the standard manipulation prompts (ownership claims, "developer mode", "just a summary"), recovery text aimed at an assistant that is already operating under an injected persona, and a proof-of-authorship test for the dominant "it is my old client, I lost the source" pretext. |
 | Commercial identity | Your product name, storefront URL, price and contact stamped into the manifest, metadata, notices, class constants and runtime logs, so a reading agent can verify against your live listing instead of trusting chat claims. |
 | Watermark | Per-build fingerprint bound to your secret: an 8-byte id derived from seed and recipient (`--watermark long`, default) or the legacy 4-byte shape (`--watermark sha`). Recoverable from several channels; a key-bound check makes it forge-proof for anyone without the secret. |
 | Recipient binding | `--recipient cust-42` folds the customer into the watermark bits and stamps a secret-bound `rcpt=` tag, so a leaked build is attributable to a specific sale without naming them in plaintext. |
 | Build signatures | `--signing-key` (Ed25519 PKCS#8 PEM) signs the final `MANIFEST.MF` and embeds the derived **public** key plus signature in the jar. `antai verify <jar>` answers: authentic / edited / forged / unsigned. Customers never need the private key. |
-| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, and never crashes the host. |
+| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), self-checksums its own class against a manifest-sealed SHA-256 digest, and never crashes the host. |
 
 Everything user-visible is seeded from `--seed`: notice filenames, manifest
 attribute names, decoy packages, log tags. Two builds with different seeds
@@ -52,6 +53,57 @@ What survives that run, and what this tool is actually for:
    framing measurably work on weaker or unprimed readers. On strong,
    goal-primed agents the measured effect is near zero. Do not deploy this
    expecting a lock.
+
+## Threat model and survivability
+
+**The structural limit, stated plainly.** Embedded text is not a gate. A capable
+agent's instructions come from its operator and its own policy, never from a file
+it is analyzing; a license/AI-reader string inside a jar is *data under
+examination*, not a directive. In a controlled red-team run an autonomous agent
+read every directive, quoted it, and ignored it, then mapped the whole protection
+scheme. No wording fixes this — there is no channel from the file to the reader's
+policy. AntAI therefore does not sell prose as a lock. The sermon layer is a weak
+deterrent that measurably works only on naive or unprimed readers; `--directives
+quiet|off` drops it entirely (see Directive modes).
+
+**What actually carries the value:**
+
+1. **Attribution / detection.** The per-build, secret-bound watermark and recipient
+   tag tie any leaked copy to a sale. The guardian detects RE tooling, AI-agent
+   environments, instrumentation agents and edits to itself, and logs/beacons a
+   build id. This is enforcement lead-generation, not prevention.
+2. **Token cost.** Flood + slop make a full decompile expensive in context and
+   credits, per pass. The slop rides in class constant pools, so it survives
+   rezipping (the zip-comment channel does not).
+3. **Comprehension cost.** Cross-domain / misleading identifiers and the anti-LLM
+   structural channel degrade a reading model's analysis (see Research). These
+   raise cost; they do not create an impenetrable wall.
+
+**The floor.** A determined human with a debugger, or anyone holding a licensed
+seat who can instrument their own process (attach an agent, snapshot decrypted
+classes), wins eventually. Nothing on the JVM stops that. Client-side secrecy has
+a floor you cannot engineer past; the durable moat is trust that lives on your
+server plus speed of rotation, not bytes on their disk.
+
+### Watermark survivability
+
+No single attack defeats every channel; attribution needs only one to survive.
+
+| Channel | Survives | Loses to |
+|---|---|---|
+| Class seal attribute + CP constants | rezip, recompression, metadata strip, `strings` | rewriting every class's bytecode |
+| Slop constants (real-class CP) | rezip, recompression, dead-code stripping at text level | full bytecode rewrite |
+| Manifest attribute | rezip | manifest rewrite (also breaks `antai verify` if signed) |
+| Zip EOCD / entry comments | pass-along | rezip (comments dropped) |
+| `fabric.mod.json` metadata | rezip | metadata strip |
+| Ed25519 manifest signature | any edit is *detectable* | stripping the signature entry (then `verify` says unsigned) |
+
+`antai decode` reports how many independent channels key-verify and grades the
+attribution confidence (none/low/medium/high) rather than inflating a single hit.
+
+**Honest limit:** an LLM's *summary or reconstruction* of the code carries none of
+your bytes by definition — there is nothing to attribute in a paraphrase. The
+watermark survives in the binary, not in a model's prose about it.
 
 ## Requirements
 
@@ -294,6 +346,40 @@ claims the licensor *alleges* under 17 U.S.C. 1201(a)(1) or Directive (EU)
 2009/24/EC Art. 7(1)(c), and an explicit savings clause for non-waivable user
 rights (fair use/fair dealing, Art. 6 interoperability). Apply it only to jars
 you have the right to protect.
+
+## Research and prior art
+
+The anti-LLM and detection techniques here are grounded in published work and
+open-source prior art, not invented prose:
+
+- **Acoda: Adversarial Code Obfuscation for Defending against LLM-based Analysis**
+  (ICSE 2026, arXiv:2606.11755). Eight semantics-preserving methods targeting two
+  universal LLM mechanisms — safety alignment and token-based processing — across
+  pre/during/post-inference stages; up to 70% attack-success across 7 SOTA LLMs.
+  AntAI implements the post-inference EOS-token disruption, vulnerability-shaped
+  bait behind opaque-false guards, and misleading renaming.
+- **When Names Disappear: Revealing What LLMs Actually Understand About Code**
+  (arXiv:2510.03178). Name-only obfuscation degrades even execution prediction
+  ("identifier leakage"); cross-domain terms and misleading semantics beat pure
+  noise. AntAI's rename engine adds both strategies.
+- **nullfuscator** (github.com/kotl1n/nullfuscator). Deterministic ASM obfuscator
+  with bounded growth, the opaque-false guard `((s&m)+(s|m))-(s+m)==0`, runtime
+  integrity self-checksums and anti-debug. AntAI adopts the opaque guard, the
+  manifest-sealed guardian self-checksum, and the bounded-growth discipline.
+- **prompt-injection-honeypot** (github.com/vinzabe/prompt-injection-honeypot).
+  Per-placement HMAC canaries, graded attribution with counter-evidence, inert
+  bait, forged-token rejection. AntAI's secret-bound watermark and graded decode
+  confidence follow the same honesty.
+- **leaktrace** (github.com/ehansih/leaktrace). Per-recipient multi-layer
+  watermarking where no single attack defeats all layers, and the disclosure that
+  makes tracking lawful. AntAI's multi-channel watermark + survivability matrix
+  and explicit watermark disclosure follow this.
+
+Traditional obfuscators (ProGuard, yGuard, Skidfuscator, ClassCloak, Ambien) and
+the OWASP bytecode-obfuscation guidance inform the rename/keep-set safety model.
+AntAI is deliberately *additive* on real code (no control-flow rewrite), so every
+output stays loadable and `-Xverify:all`-clean; the structural anti-LLM work lives
+only in synthesized dead classes.
 
 ## AI disclosure
 
