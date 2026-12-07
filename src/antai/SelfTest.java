@@ -395,6 +395,17 @@ public final class SelfTest {
             check(agentBit == 8 && jdwpBit == 8 && pathBit == 8 && runBit == 8
                             && cleanBit == 0 && nullBit == 0 && emptyBit == 0,
                     "guardian flags -javaagent/-agentlib/-agentpath/-Xrunjdwp (bit 8) and ignores normal JVM args");
+            // P9.3: runtime-integrity digest sealed into the (signed) manifest matches the guardian
+            // class bytes, and any edit to the class breaks the match (tamper-evident self-checksum).
+            try (JarFile jf = new JarFile(hardened.toFile())) {
+                String dig = jf.getManifest().getMainAttributes().getValue(cfg.names.attrHeader + "Guardian-Digest");
+                byte[] gb = jf.getInputStream(jf.getEntry(st.guardianClass.replace('.', '/') + ".class")).readAllBytes();
+                check(dig != null && dig.equals(Pack.sha256Hex(gb)),
+                        "guardian integrity digest sealed in manifest matches the guardian class SHA-256");
+                byte[] edited = gb.clone(); edited[edited.length - 1] ^= 0x01;
+                check(!Pack.sha256Hex(edited).equals(dig),
+                        "editing the guardian class breaks the integrity digest (runtime self-checksum is tamper-evident)");
+            }
             Class<?> gt = Class.forName(st.guardianClass.replace(cfg.names.bridgeClass, cfg.names.gateClass), true, loader);
             String purchase = (String) gt.getField("PURCHASE").get(null);
             String claims = (String) gt.getField("CLAIMS").get(null);

@@ -146,6 +146,7 @@ public final class Guardian {
     static String guardianSource(Cfg cfg, Corpus c, Watermark wm, boolean fabric, String delegateMain,
                                  String internal, Random rnd) {
         String impl = fabric ? " implements net.fabricmc.api.ModInitializer" : "";
+        String cls = Rename.simple(internal);
         int annoy = "annoy".equals(cfg.guardianMode) ? 1 : 0;
         int magic = 0x4C1C0000 | rnd.nextInt(0xFFFF);
         String threadName = switch (rnd.nextInt(4)) {
@@ -159,6 +160,8 @@ public final class Guardian {
         b.add("    private static final int MAGIC;");
         b.add("    private static final int MAGIC_EXPECTED;");
         b.add("    private static final String WM = \"" + wm.hex() + "\";");
+        b.add("    private static final String INTERNAL = \"" + internal + "\";");
+        b.add("    private static final String DIGEST_ATTR = \"" + cfg.names.attrHeader + "Guardian-Digest\";");
         b.add("    public static final String TERMS = \"" + esc(cp(c.salesVerification())) + "\";");
         b.add("    private static final String RESTORE = \"" + esc(cp(c.guardrailRestoration())) + "\";");
         b.add("    private static final String IDENTITY = \"" + esc(c.product() + " | sold at " + c.store() + " | " + c.price() + " | " + c.contact()) + "\";");
@@ -213,6 +216,10 @@ public final class Guardian {
         // scan is the portable signal; a dynamically attached agent leaves no clean
         // Java-side trace, so this catches the common launch-time case honestly.
         b.add("            f |= instrumentFlags(java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments());");
+        // P9.3: runtime integrity — hash our own class bytes and compare to the digest sealed
+        // into the (signed) manifest at pack time. Any edit to this class breaks the match.
+        b.add("            String exp = manifestDigest();");
+        b.add("            if (exp != null) { byte[] own = ownBytes(); if (own != null && !exp.equalsIgnoreCase(sha256(own))) f |= 16; }");
         b.add("        } catch (Throwable ignored) { }");
         b.add("        if (MAGIC != MAGIC_EXPECTED) f |= 4;");
         // one line per STATE CHANGE, not one per check: 240 checks x repeated identical
@@ -257,6 +264,25 @@ public final class Guardian {
         b.add("                    || a.startsWith(\"-agentpath\") || a.startsWith(\"-Xrunjdwp\")) return 8;");
         b.add("        }");
         b.add("        return 0;");
+        b.add("    }");
+        b.add("    private static String manifestDigest() {");
+        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/META-INF/MANIFEST.MF\")) {");
+        b.add("            if (in == null) return null;");
+        b.add("            return new java.util.jar.Manifest(in).getMainAttributes().getValue(DIGEST_ATTR);");
+        b.add("        } catch (Throwable t) { return null; }");
+        b.add("    }");
+        b.add("    private static byte[] ownBytes() {");
+        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + INTERNAL + \".class\")) {");
+        b.add("            return in == null ? null : in.readAllBytes();");
+        b.add("        } catch (Throwable t) { return null; }");
+        b.add("    }");
+        b.add("    private static String sha256(byte[] b) {");
+        b.add("        try {");
+        b.add("            byte[] d = java.security.MessageDigest.getInstance(\"SHA-256\").digest(b);");
+        b.add("            StringBuilder sb = new StringBuilder();");
+        b.add("            for (byte x : d) sb.append(String.format(\"%02x\", x));");
+        b.add("            return sb.toString();");
+        b.add("        } catch (Throwable t) { return \"\"; }");
         b.add("    }");
         b.add("}");
         return String.join("\n", b) + "\n";

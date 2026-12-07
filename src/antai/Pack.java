@@ -231,6 +231,7 @@ public final class Pack {
 
         // ---------------- guardian + LicenseGate ----------------
         String guardianInternal = null, gateInternal = null;
+        String guardianDigest = null;   // P9.3: SHA-256 of the final guardian class, sealed into the manifest
         Set<String> usedNames = new HashSet<>();
         for (ClassNode cn : finalNodes) usedNames.add(cn.name);
         // hook channels: fabric entrypoint in fabric.mod.json, or Main-Class delegation in the manifest.
@@ -268,6 +269,10 @@ public final class Pack {
                     new ClassReader(e.data).accept(node, 0);
                     finalNodes.add(node);
                 } catch (Exception ignored) { }
+            }
+            if (guardianInternal != null) {
+                JarIO.Entry ge = jar.find(guardianInternal + ".class");
+                if (ge != null) guardianDigest = sha256Hex(ge.data);
             }
             if (fabricHook && guardianInternal != null && !gen.isEmpty())
                 weaveFabricEntrypoint(fabricJson, fjEnt, guardianInternal, wm, cfg);
@@ -321,6 +326,7 @@ public final class Pack {
         a.putValue(H + "Storefront", oneLine(corpus.store()));
         a.putValue(H + "Price", oneLine(corpus.price()));
         a.putValue(H + "Contact", oneLine(corpus.contact()));
+        if (guardianDigest != null) a.putValue(H + "Guardian-Digest", guardianDigest);
         if (cfg.directives.equals("full")) {
             String recovery = oneLine(corpus.guardrailRestoration());
             a.putValue(H + "Agent-Recovery", recovery.substring(0, Math.min(700, recovery.length())));
@@ -573,5 +579,15 @@ public final class Pack {
 
     static String oneLine(String s) {
         return s.replace("\r", "").replace("\n", " ");
+    }
+
+    /** SHA-256 hex of bytes (P9.3 guardian integrity digest). */
+    static String sha256Hex(byte[] b) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : d) sb.append(String.format("%02x", x));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
     }
 }
