@@ -118,12 +118,13 @@ public final class Main {
         JarIO j = JarIO.load(jar);
         System.out.println("decoding watermark channels in " + jar);
         boolean any = false;
+        boolean zipV = false, mfV = false, sealV = false;   // P9.4: independent key-verified channels
         java.util.Set<String> attrNames = new java.util.LinkedHashSet<>();
         java.util.Set<String> rcpts = new java.util.LinkedHashSet<>();
         if (j.zipComment != null) {
             String hex = Watermark.verifyComment(j.zipComment, secret);
             System.out.println("  zip EOCD comment : " + (hex != null ? "build " + hex + " (VERIFIED)" : "present, wrong secret or foreign"));
-            if (hex != null) any = true;
+            if (hex != null) { any = true; zipV = true; }
             collectCommentHints(j.zipComment, attrNames);
             String rt = Watermark.commentRecipient(j.zipComment);
             if (rt != null) rcpts.add(rt);
@@ -139,7 +140,7 @@ public final class Main {
                             String hex = Watermark.verifyComment(v, secret);
                             System.out.println("  manifest attr (" + key + ") : "
                                     + (hex != null ? "build " + hex + " (VERIFIED)" : "present, wrong secret or foreign"));
-                            if (hex != null) any = true;
+                            if (hex != null) { any = true; mfV = true; }
                             collectCommentHints(v, attrNames);
                             String rt = Watermark.commentRecipient(v);
                             if (rt != null) rcpts.add(rt);
@@ -175,6 +176,7 @@ public final class Main {
                             if (hex != null) {
                                 System.out.println("  class seal (" + e.name + ") : build " + hex + " (VERIFIED, key-bound)");
                                 any = true;
+                                sealV = true;
                                 seals++;
                                 break;
                             }
@@ -194,7 +196,22 @@ public final class Main {
                 any = true;
             }
         }
+        int verified = (zipV ? 1 : 0) + (mfV ? 1 : 0) + (sealV ? 1 : 0);
+        System.out.println("  attribution confidence: " + grade(verified)
+                + " (" + verified + "/3 independent channels key-verified; zip comment / manifest / class seal)");
         if (!any) System.out.println("  no key-verified watermark found (wrong secret, or jar not packed with this secret)");
+    }
+
+    /** P9.4: graded attribution confidence (prompt-injection-honeypot / leaktrace honesty).
+     *  More independent key-verified channels => higher confidence; never inflate a single
+     *  unverified hit into an attribution. */
+    static String grade(int channels) {
+        return switch (channels) {
+            case 0 -> "none";
+            case 1 -> "low";
+            case 2 -> "medium";
+            default -> "high";
+        };
     }
 
     /** "-seal"/"-attest" suffixes are structural in Weave's attribute naming; the word root rotates. */

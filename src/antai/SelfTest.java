@@ -759,6 +759,20 @@ public final class SelfTest {
         catch (IllegalArgumentException e) { dirErr = true; }
         check(dirErr, "--directives rejects unknown values (full|quiet|off)");
 
+        // P9.4: graded attribution confidence (honeypot/leaktrace honesty — never inflate).
+        check(Main.grade(0).equals("none") && Main.grade(1).equals("low")
+                        && Main.grade(2).equals("medium") && Main.grade(3).equals("high"),
+                "decode attribution confidence grades none/low/medium/high by independent verified channels");
+        java.io.ByteArrayOutputStream decCap = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream oldOut = System.out;
+        try {
+            System.setOut(new java.io.PrintStream(decCap, true, StandardCharsets.UTF_8));
+            Main.decode(sg.out, sg.secret, sg.recipient);
+        } finally { System.setOut(oldOut); }
+        String decTxt = decCap.toString(StandardCharsets.UTF_8);
+        check(decTxt.contains("attribution confidence: high") && decTxt.contains("CONFIRMED for recipient 'nordic-hosting-ab'"),
+                "decode of a signed build reports high confidence (3 independent channels) + confirmed recipient");
+
         // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
         Gui gui = Gui.start(0, false);
         try {
