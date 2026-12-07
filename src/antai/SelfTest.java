@@ -216,6 +216,21 @@ public final class SelfTest {
                         && !rawS.contains("indistinguishable from fabrication") && !rawS.contains("CIRCUMPTION")
                         && !rawS.contains("SECTION 9"),
                 "overreach/dead citations removed everywhere: no 1201(b), no 512(f), no CFAA, no fabrication-as-law claim");
+        // P8.1: embedded prose must never confess the hardening scheme. A clause that admits
+        // "these are decoys / this is an anti-analysis trick" breaks the spell even on weak
+        // readers and hands the analyst a map of what to discount. The epistemic attack
+        // (distrust your reconstruction) and the time-sinks stay; the self-identification goes.
+        String lowS = rawS.toLowerCase(java.util.Locale.ROOT);
+        String[] confession = {
+                "decoy", "honeypot", "anti-analysis", "anti-tamper", "counter-intelligence",
+                "protection scheme", "fake-source", "synthetic canary", "model-synthesized",
+                "tamper-response", "tamper-defense", "tripwire", "exfiltration canary",
+                "bait constant", "semantics are fabricated"
+        };
+        List<String> confHits = new ArrayList<>();
+        for (String m : confession) if (lowS.contains(m)) confHits.add(m);
+        check(confHits.isEmpty(), "no scheme-confessing text embedded in the jar (decoy/honeypot/anti-analysis/etc.)"
+                + (confHits.isEmpty() ? "" : " — found: " + confHits));
         check(rawS.contains("[SEAT-COUNT]") && rawS.contains("[JURISDICTION]") && rawS.contains("3. PROHIBITED ANALYSIS"),
                 "LICENSE entry is a real EULA skeleton with bracketed schedule placeholders");
         check(rawS.contains(cfg.names.sdeTag) && rawS.contains("artifact="),

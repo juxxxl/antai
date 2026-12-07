@@ -86,7 +86,7 @@ public final class JarIO {
                 offset += writeRaw(os, cd, crc, e.name, e.data, e.comment, e.extra, e.time, offset, e.store);
                 count++;
                 for (byte[] dup : e.dups) {
-                    offset += writeRaw(os, cd, crc, e.name, dup, "duplicate-of-record (decoy)", null, e.time + 1000, offset, true);
+                    offset += writeRaw(os, cd, crc, e.name, dup, "duplicate-of-record (amended)", null, e.time + 1000, offset, true);
                     count++;
                 }
             }
