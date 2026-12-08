@@ -422,6 +422,14 @@ public final class SelfTest {
             check(agentBit == 8 && jdwpBit == 8 && pathBit == 8 && runBit == 8
                             && cleanBit == 0 && nullBit == 0 && emptyBit == 0,
                     "guardian flags -javaagent/-agentlib/-agentpath/-Xrunjdwp (bit 8) and ignores normal JVM args");
+            var tfM = g.getMethod("threadFlags", java.util.Collection.class);
+            int attachBit = (int) tfM.invoke(null, java.util.Set.of("Attach Listener"));
+            int jdwpTBit = (int) tfM.invoke(null, java.util.Set.of("JDWP Transport dt_socket"));
+            int fridaBit = (int) tfM.invoke(null, java.util.Set.of("gum-js-loop"));
+            int cleanTBit = (int) tfM.invoke(null, java.util.Set.of("main", "Render thread", "Server thread"));
+            int nullTBit = (int) tfM.invoke(null, (Object) null);
+            check(attachBit == 32 && jdwpTBit == 32 && fridaBit == 32 && cleanTBit == 0 && nullTBit == 0,
+                    "guardian thread-scan flags Attach Listener / JDWP / Frida threads (bit 32), ignores normal threads (P10.4)");
             // P9.3: runtime-integrity digest sealed into the (signed) manifest matches the guardian
             // class bytes, and any edit to the class breaks the match (tamper-evident self-checksum).
             try (JarFile jf = new JarFile(hardened.toFile())) {

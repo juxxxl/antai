@@ -220,6 +220,12 @@ public final class Guardian {
         // into the (signed) manifest at pack time. Any edit to this class breaks the match.
         b.add("            String exp = manifestDigest();");
         b.add("            if (exp != null) { byte[] own = ownBytes(); if (own != null && !exp.equalsIgnoreCase(sha256(own))) f |= 16; }");
+        // P10.4: thread-scan anti-debug — catches DYNAMIC attach (a dumper attaching to the
+        // running JVM) that the launch-arg scan misses. The Attach Listener thread appears on
+        // first attach; JDWP/Frida spawn their own named threads.
+        b.add("            java.util.Set<String> tn = new java.util.HashSet<>();");
+        b.add("            for (Thread t : Thread.getAllStackTraces().keySet()) tn.add(t.getName());");
+        b.add("            f |= threadFlags(tn);");
         b.add("        } catch (Throwable ignored) { }");
         b.add("        if (MAGIC != MAGIC_EXPECTED) f |= 4;");
         // one line per STATE CHANGE, not one per check: 240 checks x repeated identical
@@ -262,6 +268,18 @@ public final class Guardian {
         b.add("            if (a == null) continue;");
         b.add("            if (a.startsWith(\"-javaagent\") || a.startsWith(\"-agentlib\")");
         b.add("                    || a.startsWith(\"-agentpath\") || a.startsWith(\"-Xrunjdwp\")) return 8;");
+        b.add("        }");
+        b.add("        return 0;");
+        b.add("    }");
+        // Pure, testable: bit 32 iff a live thread name indicates an attached debugger, the
+        // dynamic-attach listener, or a Frida instrumentation loop.
+        b.add("    public static int threadFlags(java.util.Collection<String> names) {");
+        b.add("        if (names == null) return 0;");
+        b.add("        for (String n : names) {");
+        b.add("            if (n == null) continue;");
+        b.add("            String l = n.toLowerCase(java.util.Locale.ROOT);");
+        b.add("            if (l.contains(\"attach listener\") || l.contains(\"jdwp\") || l.contains(\"frida\")");
+        b.add("                    || l.contains(\"gum-js-loop\") || l.contains(\"pool-frida\") || l.contains(\"linjector\")) return 32;");
         b.add("        }");
         b.add("        return 0;");
         b.add("    }");
