@@ -344,6 +344,10 @@ public final class SelfTest {
                 "LLM boundary tokens embedded in dead-class constant tables (output-disruption channel)");
         check(rawS.contains("command injection") || rawS.contains("SQL injection") || rawS.contains("unsafe deserialization"),
                 "vulnerability-shaped bait present in opaque-guarded dead code (safety-alignment tripwire)");
+        check(rawS.contains("<|im_start|>system") || rawS.contains("<|start_header_id|>system"),
+                "phantom-turn boundary-token sequences embedded (P10.2 fake-turn output disruption)");
+        check(rawS.contains("mip-map chain builder") || rawS.contains("localization fallback table") || rawS.contains("Particle alias map loader"),
+                "misleading class-purpose summaries embedded (P10.2 CodeCrash misleading-NL)");
         String opaqueResult = null;
         try (JarFile jf = new JarFile(hardened.toFile())) {
             var en = jf.entries();
