@@ -55,8 +55,8 @@ public final class Guardian {
                                          Stats st, Random rnd) {
         List<JarIO.Entry> out = new ArrayList<>();
         JavaCompiler comp = ToolProvider.getSystemJavaCompiler();
-        if (comp == null || version < 61) {
-            Log.warn("runtime guardian skipped (no system compiler available or class-file version < 61)");
+        if (comp == null) {
+            Log.warn("runtime guardian skipped (no system compiler available)");
             return out;
         }
         try {

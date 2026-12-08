@@ -773,6 +773,29 @@ public final class SelfTest {
         check(decTxt.contains("attribution confidence: high") && decTxt.contains("CONFIRMED for recipient 'nordic-hosting-ab'"),
                 "decode of a signed build reports high confidence (3 independent channels) + confirmed recipient");
 
+        // P9.6: one old (Java 8) bundled class must not disable the guardian for a Java 17+ mod.
+        // version is the MIN across classes; the guardian is generated fresh and floors at 17.
+        Path mixed = tmp.resolve("mixed-version.jar");
+        try (var z = new java.util.zip.ZipOutputStream(Files.newOutputStream(mixed))) {
+            try (JarFile src = new JarFile(plain.toFile())) {
+                var en = src.entries();
+                while (en.hasMoreElements()) {
+                    var ze = en.nextElement();
+                    put(z, ze.getName(), src.getInputStream(ze).readAllBytes());
+                }
+            }
+            put(z, "com/oldlib/Legacy.class", Flood.trivialClass("com/oldlib/Legacy", 52));
+        }
+        Cfg mx = new Cfg();
+        mx.in = mixed; mx.out = tmp.resolve("mixed-pack.jar");
+        mx.owner = "juxxl"; mx.site = "juxxl.dev"; mx.secret = "selftest-secret-not-the-default";
+        mx.seed = 606L; mx.profile = "soft"; mx.date = "2026-01-01"; mx.quiet = true;
+        Stats mxSt = null;
+        boolean pqm = Log.quiet;
+        try { Log.quiet = true; mxSt = Pack.run(mx); } finally { Log.quiet = pqm; }
+        check(mxSt != null && mxSt.guardianClass != null,
+                "mixed-version jar (one Java 8 class + Java 17 mod) still emits the guardian");
+
         // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
         Gui gui = Gui.start(0, false);
         try {
