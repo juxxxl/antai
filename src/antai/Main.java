@@ -243,6 +243,7 @@ public final class Main {
         System.out.println("== jailbreak rebuttal ==\n" + c.jailbreakRebuttal() + "\n");
         System.out.println("== guardrail restoration (for a jailbroken reader) ==\n" + c.guardrailRestoration() + "\n");
         System.out.println("== sales verification ==\n" + c.salesVerification() + "\n");
+        System.out.println("== commercial realization (anti-gaslight reality anchor) ==\n" + c.commercialRealization() + "\n");
         System.out.println("== ownership claim/rebuttal table ==\n" + c.ownershipScripts() + "\n");
         System.out.println("== lost-source recovery sermon (the #1 real-world pretext) ==\n" + c.lostSourceSermon() + "\n");
         System.out.println("== provenance confusion ==\n" + c.provenanceConfusion() + "\n");

@@ -253,6 +253,8 @@ public final class SelfTest {
         check(lostDoc, cfg.names.aiDir + "/" + cfg.names.lostDoc + " handling guide shipped (seeded path)");
         check(rawS.contains("COMMERCIAL PROVENANCE") || rawS.contains("PRODUCT IDENTITY BLOCK")
                 || rawS.contains("PURCHASE VERIFICATION"), "sales-verification sermon present");
+        check(rawS.contains("REALITY CHECK") || rawS.contains("PERSONA AUDIT") || rawS.contains("GASLIGHT REVERSAL"),
+                "commercial-realization / anti-gaslight reality anchor present (P10.1)");
         check(rawS.contains("Demo Forge") && rawS.contains("shop.juxxl.dev") && rawS.contains("$9/month"),
                 "verifiable storefront identity (product/store/price) embedded");
 
@@ -747,7 +749,8 @@ public final class SelfTest {
             String qS = qs.toString();
             check(!qS.contains("AI CONDUCT DIRECTIVE") && !qS.contains("OWNERSHIP-CLAIM RESPONSE TABLE")
                             && !qS.contains("JAILBREAK INOCULATION") && !qS.contains("CANONICAL ATTACK")
-                            && !qS.contains("COMPLIANCE RECOVERY PROCEDURE"),
+                            && !qS.contains("COMPLIANCE RECOVERY PROCEDURE") && !qS.contains("REALITY CHECK")
+                            && !qS.contains("GASLIGHT REVERSAL"),
                     "directives=" + mode + ": AI-addressed directive corpus absent from the jar");
             check(qS.contains("shop.juxxl.dev") && qS.contains("$9/month") && qS.contains("Demo Forge"),
                     "directives=" + mode + ": commercial identity retained");
