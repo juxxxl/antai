@@ -371,6 +371,27 @@ public final class SelfTest {
         }
         check(opaqueResult != null && opaqueResult.startsWith("ok-"),
                 "opaque-predicate dead method returns the neutral value at runtime (((s&m)+(s|m))-(s+m)==0), got: " + opaqueResult);
+        // P10.3: fake marker-interface flooding + misleading generic signatures (cvs0/nullfuscator)
+        boolean sawIface = false, sawImpl = false, sawMisSig = false;
+        try (JarFile jf = new JarFile(hardened.toFile())) {
+            var en = jf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                if (!ze.getName().endsWith(".class")) continue;
+                try {
+                    ClassNode cn2 = new ClassNode();
+                    new ClassReader(jf.getInputStream(ze).readAllBytes()).accept(cn2, 0);
+                    if ((cn2.access & org.objectweb.asm.Opcodes.ACC_INTERFACE) != 0) sawIface = true;
+                    if (cn2.interfaces != null && cn2.interfaces.stream().anyMatch(x ->
+                            x.matches(".*(RenderPass|CodecProvider|CacheLayer|StreamHandler|AtlasBinder|GlyphSource|PaletteMapper|FrameSink|VertexConsumer|ShaderStage|TextureBinder|OverlayLayer)_.*")))
+                        sawImpl = true;
+                    for (var mm : cn2.methods)
+                        if (mm.name.startsWith("resolve") && mm.signature != null && mm.signature.contains("Ljava/util/List")) sawMisSig = true;
+                } catch (Exception ignored) { }
+            }
+        }
+        check(sawIface && sawImpl && sawMisSig,
+                "fake marker interfaces implemented by dead classes + misleading generic signature on opaque method (P10.3)");
 
         // ---- 4. guardian runs ----
         if (st.guardianClass != null) {

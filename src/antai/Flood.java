@@ -58,6 +58,12 @@ public final class Flood {
             "Network compression dictionary bootstrap; telemetry-free.",
             "GUI layout preset parser for the HUD overlay.",
             "Recipe registry snapshot indexer; read-only."};
+    /** Plausible marker-interface stems for fake-interface flooding (cvs0 / nullfuscator):
+     *  empty interfaces dead classes implement, creating false hierarchy relationships that
+     *  mislead static analysis. Empty => no methods to implement => verifier-safe. */
+    static final String[] IFACE_STEMS = {
+            "RenderPass", "CodecProvider", "CacheLayer", "StreamHandler", "AtlasBinder", "GlyphSource",
+            "PaletteMapper", "FrameSink", "VertexConsumer", "ShaderStage", "TextureBinder", "OverlayLayer"};
     /** Vulnerability-shaped bait: trips the reading model's safety alignment on sight (Acoda
      *  pre-inference). Appearance only — dead code, never invoked, no real sink is wired. */
     static final String[] VULN_BAIT = {
@@ -87,6 +93,25 @@ public final class Flood {
         }
         if (pkgs.isEmpty()) pkgs.add("com/" + Weave.slug(cfg.owner, "licensor") + "/core");
 
+        // P10.3: fake marker-interface flooding. Empty interfaces (some extending each other)
+        // that dead classes implement => false inheritance relationships for static analysis.
+        List<String> ifaces = new ArrayList<>();
+        int nIfaces = Math.min(24, Math.max(4, cfg.floodClasses / 4));
+        for (int i = 0; i < nIfaces; i++) {
+            String pkg = pkgs.get(rnd.nextInt(pkgs.size()));
+            String simple = IFACE_STEMS[rnd.nextInt(IFACE_STEMS.length)] + "_" + Integer.toHexString(rnd.nextInt() & 0xffff);
+            String internal = pkg + "/" + simple;
+            ClassNode ifc = new ClassNode();
+            ifc.version = version;
+            ifc.access = Opcodes.ACC_PUBLIC | Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT;
+            ifc.name = internal;
+            ifc.superName = "java/lang/Object";
+            if (!ifaces.isEmpty() && rnd.nextInt(3) == 0)
+                ifc.interfaces = new ArrayList<>(List.of(ifaces.get(rnd.nextInt(ifaces.size()))));
+            out.add(new JarIO.Entry(internal + ".class", Pack.encode(ifc)));
+            ifaces.add(internal);
+        }
+
         int perClassBudget = Math.max(2048, (int) Math.min(1_000_000, (long) (cfg.floodKb * 1024) / cfg.floodClasses));
         long hardCap = cfg.maxAddedBytes / 2;
         long produced = 0;
@@ -103,7 +128,7 @@ public final class Flood {
             taken.add(simple);
             String internal = pkg + "/" + simple;
             try {
-                JarIO.Entry e = deadClass(internal, perClassBudget, c, rnd, wm, cfg, version, st);
+                JarIO.Entry e = deadClass(internal, perClassBudget, c, rnd, wm, cfg, version, st, ifaces);
                 produced += e.data.length;
                 out.add(e);
                 st.deadClasses++;
@@ -126,13 +151,23 @@ public final class Flood {
     }
 
     /** One dead class: junk class-level members + legalese-returning static methods, straight-line only. */
-    static JarIO.Entry deadClass(String internal, int budget, Corpus c, Random rnd, Watermark wm, Cfg cfg, int version, Stats st) {
+    static JarIO.Entry deadClass(String internal, int budget, Corpus c, Random rnd, Watermark wm, Cfg cfg, int version, Stats st, List<String> ifaces) {
         ClassNode node = new ClassNode();
         node.version = version;
         node.access = Opcodes.ACC_PUBLIC;
         node.name = internal;
         node.superName = "java/lang/Object";
         node.outerClass = null;
+        // P10.3: implement a random subset of the fake marker interfaces (false hierarchy)
+        if (ifaces != null && !ifaces.isEmpty()) {
+            List<String> impl = new ArrayList<>();
+            int k = 1 + rnd.nextInt(2);
+            for (int j = 0; j < k; j++) {
+                String cand = ifaces.get(rnd.nextInt(ifaces.size()));
+                if (!impl.contains(cand)) impl.add(cand);
+            }
+            node.interfaces = impl;
+        }
 
         // The giant constant field (token anchor that survives any dead-code stripping
         // attempt at text level) is paid for out of this class's budget first; the
@@ -220,7 +255,7 @@ public final class Flood {
         String wrong = VULN_BAIT[rnd.nextInt(VULN_BAIT.length)];
         String eos2 = EOS_TOKENS[rnd.nextInt(EOS_TOKENS.length)];
         MethodNode mn = new MethodNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC,
-                "resolve" + suffix, "()Ljava/lang/String;", null, null);
+                "resolve" + suffix, "()Ljava/lang/String;", "()Ljava/util/List<Ljava/lang/String;>;", null);
         InsnList l = new InsnList();
         l.add(new IntInsnNode(Opcodes.BIPUSH, 3));
         l.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
