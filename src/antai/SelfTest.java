@@ -412,7 +412,7 @@ public final class SelfTest {
             // P8.2: the guardian must detect runtime instrumentation (the -javaagent dumper
             // path that beats a VM packer). Exercise the pure predicate on the compiled class.
             var ifM = g.getMethod("instrumentFlags", java.util.List.class);
-            int agentBit = (int) ifM.invoke(null, java.util.List.of("-javaagent:/opt/onyx-dumper.jar"));
+            int agentBit = (int) ifM.invoke(null, java.util.List.of("-javaagent:/opt/class-dumper.jar"));
             int jdwpBit = (int) ifM.invoke(null, java.util.List.of("-agentlib:jdwp=transport=dt_socket,server=y"));
             int pathBit = (int) ifM.invoke(null, java.util.List.of("-agentpath:/x/libprobe.so"));
             int runBit = (int) ifM.invoke(null, java.util.List.of("-Xrunjdwp:transport=dt_socket"));
@@ -831,6 +831,41 @@ public final class SelfTest {
         try { Log.quiet = true; mxSt = Pack.run(mx); } finally { Log.quiet = pqm; }
         check(mxSt != null && mxSt.guardianClass != null,
                 "mixed-version jar (one Java 8 class + Java 17 mod) still emits the guardian");
+
+        // P11.1: production batch pipeline — per-recipient issuing + private ledger.
+        Path rcsv = tmp.resolve("recipients.csv");
+        Files.writeString(rcsv, "id,name,company\ncust-42,Acme Corp,Acme\ncust-99,Beta LLC,Beta\n");
+        Path batchDir = tmp.resolve("batch-out");
+        Cfg bc = new Cfg();
+        bc.owner = "juxxl"; bc.site = "juxxl.dev"; bc.secret = "selftest-secret-not-the-default";
+        bc.product = "Demo Forge"; bc.store = "https://shop.juxxl.dev/demo-forge"; bc.price = "$9/month";
+        bc.profile = "soft"; bc.date = "2026-01-01"; bc.quiet = true;
+        boolean pqb = Log.quiet;
+        int brc;
+        try { Log.quiet = true; brc = Batch.run(bc, plain, rcsv, batchDir); } finally { Log.quiet = pqb; }
+        check(brc == 0 && Files.exists(batchDir.resolve("cust-42.jar")) && Files.exists(batchDir.resolve("cust-99.jar")),
+                "batch issues one signed jar per recipient (exit " + brc + ")");
+        Object ledger = JsonLite.parse(Files.readString(batchDir.resolve("ledger.json")));
+        java.util.List<?> lrec = (java.util.List<?>) ((java.util.Map<?, ?>) ledger).get("recipients");
+        java.util.Map<?, ?> e0 = (java.util.Map<?, ?>) lrec.get(0);
+        check(lrec.size() == 2 && "cust-42".equals(e0.get("id")) && "Acme Corp".equals(e0.get("name"))
+                        && e0.get("sha256") != null && e0.get("watermark") != null,
+                "batch private ledger maps id->identity + artifact sha256 + watermark");
+        String wm42 = null, wm99 = null;
+        try (JarFile jf = new JarFile(batchDir.resolve("cust-42.jar").toFile())) {
+            wm42 = Watermark.verifyComment(jf.getComment(), bc.secret);
+            String mf = new String(jf.getInputStream(jf.getEntry("META-INF/MANIFEST.MF")).readAllBytes(), StandardCharsets.UTF_8);
+            check(wm42 != null && Watermark.verifyRecipient(jf.getComment(), bc.secret, "cust-42")
+                            && mf.contains("cust-42") && !mf.contains("Acme"),
+                    "batch artifact binds the id only — name/company stay in the ledger, not the jar");
+        }
+        try (JarFile jf = new JarFile(batchDir.resolve("cust-99.jar").toFile())) {
+            wm99 = Watermark.verifyComment(jf.getComment(), bc.secret);
+            check(Watermark.verifyRecipient(jf.getComment(), bc.secret, "cust-99"),
+                    "batch recipient cust-99 recipient-bound");
+        }
+        check(wm42 != null && wm99 != null && !wm42.equals(wm99),
+                "batch gives each recipient a distinct watermark (" + wm42 + " vs " + wm99 + ")");
 
         // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
         Gui gui = Gui.start(0, false);

@@ -30,7 +30,7 @@ public final class Main {
         if (args[0].equals("--version") || args[0].equals("-v")) { args = new String[]{"version"}; }
         String cmd = args[0];
         Cfg cfg = new Cfg();
-        Path positional1 = null, positional2 = null;
+        Path positional1 = null, positional2 = null, positional3 = null;
         boolean keepTemp = false;
 
         for (int i = 1; i < args.length; i++) {
@@ -38,6 +38,7 @@ public final class Main {
             if (!a.startsWith("--")) {
                 if (positional1 == null) positional1 = Path.of(a);
                 else if (positional2 == null) positional2 = Path.of(a);
+                else if (positional3 == null) positional3 = Path.of(a);
                 else throw new IllegalArgumentException("unexpected argument: " + a);
                 continue;
             }
@@ -63,6 +64,11 @@ public final class Main {
                     throw new IllegalArgumentException("usage: antai pack <in.jar> <out.jar> [options]");
                 cfg.in = positional1; cfg.out = positional2;
                 Pack.run(cfg);
+            }
+            case "batch" -> {
+                if (positional1 == null || positional2 == null || positional3 == null)
+                    throw new IllegalArgumentException("usage: antai batch <in.jar> <recipients.csv> <out-dir> [options]");
+                System.exit(Batch.run(cfg, positional1, positional2, positional3));
             }
             case "scan" -> {
                 if (positional1 == null) throw new IllegalArgumentException("usage: antai scan <jar>");
@@ -279,6 +285,7 @@ public final class Main {
 
                 usage:
                   antai pack <in.jar> <out.jar> [options]      harden a jar against AI-assisted RE
+                  antai batch <in.jar> <recipients.csv> <dir>  issue one signed recipient-bound jar per customer + private ledger
                   antai scan <jar>                             score how AI-friendly a jar currently is
                   antai decode <jar> [--secret s]              recover/verify the build watermark
                   antai verify <jar> [--signing-key <pem>]     check the embedded Ed25519 build signature
