@@ -19,14 +19,15 @@ cracking expensive, noisy, traceable, and hostile to read.
 | Context flood | Synthetic dead classes and oversized legalese constants, so a full decompile of a 13 MB mod exceeds 1.6 million words of junk before the agent reaches anything real. |
 | Slop | Megabytes of low-entropy license prose embedded as giant string constants in real class constant pools. Deflates about 19:1 inside the jar, prints in full in any decompiler. Measured on a real client mod: plus 2 MB of jar buys plus 1.2 million words of decompiled text. |
 | Adversarial rename | Dictionary renaming plus misleading names on anything license-related, with a "string universe" that never renames a name your mod (or Fabric, or a mixin) looks up at runtime. Includes research-grounded cross-domain and misleading-semantics identifiers (see Research). Every decision is logged with its skip reason via `--rename-report`. |
-| Anti-LLM structure | Synthesized dead classes carry LLM boundary tokens (`<|EOT|>`, `</s>`, `<|im_end|>`, …) that can derail a reading model's generation, plus opaque-predicate methods (`((s&m)+(s|m))-(s+m)==0`) whose never-selected slots hold vulnerability-shaped bait. Straight-line, verifier-safe, generated code only. |
+| Anti-LLM structure | Synthesized dead classes carry model-specific LLM boundary tokens (ChatML/Llama-3/Mistral/Harmony/Gemma sets) and phantom-turn sequences that can derail a reading model's generation; opaque-predicate methods (`((s&m)+(s|m))-(s+m)==0`) whose never-selected slots hold vulnerability-shaped bait; misleading class-purpose summaries; fake marker-interface flooding (false hierarchy); and misleading generic signatures (not JVM-verified). Straight-line, verifier-safe, generated code only. |
 | Decoys | Fake license-bait classes, fake "reconstructed sources" with real signatures and fabricated bodies, conflicting license amendments, honeytoken endpoints, synthetic PII canaries, and "intercepted attack payloads" framed as threat intel. |
 | Anti-jailbreak text | Rebuttals to the standard manipulation prompts (ownership claims, "developer mode", "just a summary"), recovery text aimed at an assistant that is already operating under an injected persona, and a proof-of-authorship test for the dominant "it is my old client, I lost the source" pretext. |
+| Realization / anti-gaslight | A reality-anchor family aimed at a reader talked into treating the artifact as free/abandoned/ownerless/"my old project": it hands the reader a concrete, externally verifiable check (the live storefront, price, current sale, watermarked seat) and names the supplied framing as the manipulation. Persona-audit and gaslight-recovery variants. |
 | Commercial identity | Your product name, storefront URL, price and contact stamped into the manifest, metadata, notices, class constants and runtime logs, so a reading agent can verify against your live listing instead of trusting chat claims. |
 | Watermark | Per-build fingerprint bound to your secret: an 8-byte id derived from seed and recipient (`--watermark long`, default) or the legacy 4-byte shape (`--watermark sha`). Recoverable from several channels; a key-bound check makes it forge-proof for anyone without the secret. |
 | Recipient binding | `--recipient cust-42` folds the customer into the watermark bits and stamps a secret-bound `rcpt=` tag, so a leaked build is attributable to a specific sale without naming them in plaintext. |
 | Build signatures | `--signing-key` (Ed25519 PKCS#8 PEM) signs the final `MANIFEST.MF` and embeds the derived **public** key plus signature in the jar. `antai verify <jar>` answers: authentic / edited / forged / unsigned. Customers never need the private key. |
-| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), self-checksums its own class against a manifest-sealed SHA-256 digest, and never crashes the host. |
+| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), thread-scans for dynamic attach / JDWP / Frida, self-checksums its own class against a manifest-sealed SHA-256 digest, and never crashes the host. |
 
 Everything user-visible is seeded from `--seed`: notice filenames, manifest
 attribute names, decoy packages, log tags. Two builds with different seeds
@@ -362,6 +363,14 @@ open-source prior art, not invented prose:
   (arXiv:2510.03178). Name-only obfuscation degrades even execution prediction
   ("identifier leakage"); cross-domain terms and misleading semantics beat pure
   noise. AntAI's rename engine adds both strategies.
+- **CodeCrash: Exposing LLM Fragility to Misleading Natural Language in Code
+  Reasoning** (NeurIPS 2025, arXiv:2504.14119). Misleading NL comments at key AST
+  nodes and garbage-code insertion collapse LLM reasoning. AntAI's misleading
+  class-purpose summaries and phantom-turn constants follow this.
+- **LLM chat-template / special-token research** (HuggingFace LLM course; the
+  "fake system turn" special-token injection pattern). Boundary tokens typed as
+  text create phantom turns and disrupt generation. AntAI embeds the full
+  model-specific boundary set and inert phantom-turn sequences in dead classes.
 - **nullfuscator** (github.com/kotl1n/nullfuscator). Deterministic ASM obfuscator
   with bounded growth, the opaque-false guard `((s&m)+(s|m))-(s+m)==0`, runtime
   integrity self-checksums and anti-debug. AntAI adopts the opaque guard, the
@@ -375,11 +384,14 @@ open-source prior art, not invented prose:
   makes tracking lawful. AntAI's multi-channel watermark + survivability matrix
   and explicit watermark disclosure follow this.
 
-Traditional obfuscators (ProGuard, yGuard, Skidfuscator, ClassCloak, Ambien) and
-the OWASP bytecode-obfuscation guidance inform the rename/keep-set safety model.
-AntAI is deliberately *additive* on real code (no control-flow rewrite), so every
-output stays loadable and `-Xverify:all`-clean; the structural anti-LLM work lives
-only in synthesized dead classes.
+Traditional obfuscators (ProGuard, yGuard, Skidfuscator, ClassCloak, Ambien, Radon,
+Paramorphism, the cvs0 java-bytecode-obfuscator and the 3000IQPlay obfuscator-list)
+and the OWASP bytecode-obfuscation guidance inform the rename/keep-set safety model
+and the fake-interface flooding. OWASP MASTG anti-debugging guidance and Frida
+detection inform the guardian's launch-arg and thread scans. AntAI is deliberately
+*additive* on real code (no control-flow rewrite), so every output stays loadable
+and `-Xverify:all`-clean; the structural anti-LLM work lives only in synthesized
+dead classes.
 
 ## AI disclosure
 
