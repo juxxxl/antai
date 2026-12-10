@@ -415,7 +415,8 @@ public final class Pack {
         mf.comment = corpus.poolTag();
         }
 
-        // ---------------- duplicate decoy entries (first-wins for loaders, last-wins for extractors) ----------------
+        // ---------------- duplicate decoy entries (measured B5 F9: ZipFile/JarFile/URLClassLoader
+        // all resolve a duplicated name to the LAST physical copy, not the first) ----------------
         if (cfg.zipTricks) {
             JarIO.Entry notice = jar.find(cfg.names.noticeFile);
             String c1 = corpus.conflictLayer(1), c2 = corpus.conflictLayer(2);

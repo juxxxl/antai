@@ -263,6 +263,16 @@ public final class Main {
                         if (k.toLowerCase(java.util.Locale.ROOT).endsWith("build") && v.matches("(?i)[0-9a-f]{8,16}") && mfBuild == null)
                             mfBuild = v.toUpperCase(java.util.Locale.ROOT);
                     }
+                    // A2 F-A2-1: identity also rides in per-entry Name: sections (a naive
+                    // "clean the main attributes" repair pass misses them) — read those too.
+                    if (mfBuild == null) for (java.util.Map.Entry<String, java.util.jar.Attributes> sec : mf.getEntries().entrySet()) {
+                        for (var key : sec.getValue().keySet()) {
+                            String k = String.valueOf(key), v = sec.getValue().getValue(k);
+                            if (v != null && k.toLowerCase(java.util.Locale.ROOT).endsWith("build")
+                                    && v.matches("(?i)[0-9a-f]{8,16}")) { mfBuild = v.toUpperCase(java.util.Locale.ROOT); break; }
+                        }
+                        if (mfBuild != null) break;
+                    }
                 } else if (e.name.equals("build-info.properties")) {
                     java.util.regex.Matcher m = PROPS_BUILD.matcher(new String(e.data, StandardCharsets.ISO_8859_1));
                     if (m.find()) props = m.group(1).toUpperCase(java.util.Locale.ROOT);
@@ -299,8 +309,17 @@ public final class Main {
         java.util.Set<String> distinct = new java.util.LinkedHashSet<>(chan.values());
         if (keyedId != null) distinct.add(keyedId.toUpperCase(java.util.Locale.ROOT));
         if (distinct.size() == 1) {
-            System.out.println("                       => all channels agree on build " + distinct.iterator().next()
-                    + (keyedId != null ? " (key-verified)" : ""));
+            if (keyedId != null) {
+                System.out.println("                       => all channels agree on build " + distinct.iterator().next()
+                        + " (key-verified)");
+            } else {
+                // B5 F6: without a key-verified channel there is nothing to certify — every
+                // channel above is plaintext an attacker can edit in one pass, so their
+                // agreement proves self-consistency, not authenticity.
+                System.out.println("                       => plaintext channels agree on build " + distinct.iterator().next()
+                        + " — but NO key-verified channel exists (wrong --secret or no seal),");
+                System.out.println("                          so this id is SELF-ASSERTED and carries no authenticity claim.");
+            }
             return;
         }
         System.out.println("                       => IDENTITY SPLIT — channels disagree; this jar was partially");

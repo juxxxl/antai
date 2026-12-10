@@ -56,7 +56,7 @@ public final class Report {
         r.append("    - jailbreak-rebuttal + provenance-confusion text on every class\n");
         r.append("    - guardrail-restoration sermon (for a jailbroken reader) + ownership-claim rebuttal table\n");
         r.append("    - verifiable product identity (name/storefront/price/contact) in manifest, metadata, constants, logs\n");
-        r.append("    - conflicting license amendments (also as duplicate zip entries: first vs last winner divergence)\n");
+        r.append("    - conflicting license amendments (also as duplicate zip entries: JDK loaders resolve to the LAST copy)\n");
         r.append("    - fake 'reconstructed sources' with real signatures / fabricated bodies (ground-truth poisoning)\n");
         r.append("    - honeypot ").append(cfg.names.gateClass).append(" + honeytoken telemetry endpoint (see build-info.properties)\n");
         r.append("    - watermark in ").append(st.classesSeen > 0 ? "every class seal + " : "")

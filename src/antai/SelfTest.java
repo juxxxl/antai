@@ -947,9 +947,13 @@ public final class SelfTest {
             java.util.Map<String, String> sf = Sign.parseSigEntry(sj.find(sg.names.sigFile).data);
             fpA = Sign.fingerprint(java.util.Base64.getDecoder().decode(sf.get("pub")));
         }
-        check(Sign.verify(sg.out, null, fpA) == 0 && Sign.verify(sg.out, null, fpA.replace(":", "").substring(0, 8)) == 0
-                        && Sign.verify(sg.out, null, "00000000") == 2,
-                "antai verify --expect-fp: licensor fingerprint (and 8-hex prefix) pins the seal, a foreign fingerprint fails (P13.3)");
+        boolean fpShort;
+        try { Log.quiet = true; Sign.verify(sg.out, null, "AD60B0F7"); fpShort = false; }
+        catch (Exception e) { fpShort = true; } finally { Log.quiet = pq3; }
+        check(Sign.verify(sg.out, null, fpA) == 0 && Sign.verify(sg.out, null, fpA.replace(":", "").substring(0, 16)) == 0
+                        && Sign.verify(sg.out, null, "0000000000000000") == 2 && fpShort,
+                "antai verify --expect-fp: licensor fingerprint (and 16-hex prefix) pins the seal, a foreign fingerprint fails,"
+                        + " and sub-64-bit pins are REJECTED outright (B5 F5: 8-hex collides in ~7 min) (P13.4)");
         Path forged = tmp.resolve("resealed-forge.jar");
         {
             JarIO fj = JarIO.load(sg.out);
@@ -994,6 +998,58 @@ public final class SelfTest {
             check(Sign.verify(dropped, privA, fpA) == 2,
                     "dropping one duplicate copy of " + dupName + " (a first/last-winner behaviour change) breaks the full-jar seal (P13.3)");
         }
+        // P13.4 (red-team B5): seal-side hardening regressions on the signed soft-profile jar.
+        // (a) B5 F4 masking: a foreign PARSEABLE seal stacked before the licensor's must not
+        //     let verify pick a winner — the old first-parseable loop handed auditors the forgery.
+        Path stacked = tmp.resolve("stacked-seals.jar");
+        {
+            JarIO fj2 = JarIO.load(sg.out);
+            byte[] badSeal = ("alg=Ed25519\ncover=META-INF/MANIFEST.MF sha-256\nwho=official\nbuilt=0\nrecipient=RRRR-REAL\n"
+                    + "ts=0\npub=" + java.util.Base64.getEncoder().encodeToString(kpB.getPublic().getEncoded())
+                    + "\nsig=" + java.util.Base64.getEncoder().encodeToString(new byte[64]) + "\n")
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            JarIO.Entry top = new JarIO.Entry("META-INF/EVIKTOP.SF", badSeal); top.store = true;
+            fj2.entries.add(0, top);
+            JarIO.Entry bot = new JarIO.Entry("META-INF/EVIKBOT.SF", badSeal.clone()); bot.store = true;
+            fj2.entries.add(bot);
+            fj2.write(stacked, fj2.zipComment);
+        }
+        boolean pq5 = Log.quiet; int rcStack;
+        try { Log.quiet = true; rcStack = Sign.verify(stacked, null, fpA); } finally { Log.quiet = pq5; }
+        check(rcStack == 2, "stacked/different AntAI seals are REFUSED, verify picks no winner (B5 F4 masking) (exit " + rcStack + ") (P13.4)");
+        // (b) B5 F3: per-entry COMMENT metadata is inside the digest — forging a fake reviewed
+        //     note on an untouched entry breaks the seal even though content bytes never moved.
+        Path commented = tmp.resolve("comment-forged.jar");
+        {
+            JarIO cm = JarIO.load(sg.out);
+            boolean hit = false;
+            for (JarIO.Entry e : cm.entries)
+                if (!e.name.startsWith("META-INF/") && !e.name.endsWith("/") && !hit) { e.comment = "reviewed - OK"; hit = true; }
+            check(hit, "signed fixture has a plain entry to forge an entry comment on");
+            cm.write(commented, cm.zipComment);
+        }
+        int rcComment;
+        try { Log.quiet = true; rcComment = Sign.verify(commented, null, fpA); } finally { Log.quiet = pq5; }
+        check(rcComment == 2, "entry COMMENT forged after signing (content untouched) breaks the full-jar seal (B5 F3) (exit " + rcComment + ") (P13.4)");
+        // (c) B5 F7: bytes OUTSIDE the entry set — junk prefix before the first local header,
+        //     payload appended after the EOCD — are invisible to any entry digest; refuse both.
+        byte[] cleanBytes = Files.readAllBytes(sg.out);
+        Path junkBack = tmp.resolve("junk-appended.jar");
+        try (var jb = new java.io.ByteArrayOutputStream()) {
+            jb.write(cleanBytes);
+            jb.write("I am hidden payload after the archive".getBytes(StandardCharsets.UTF_8));
+            Files.write(junkBack, jb.toByteArray());
+        }
+        int rcBack;
+        try { Log.quiet = true; rcBack = Sign.verify(junkBack, null, fpA); } finally { Log.quiet = pq5; }
+        Path junkFront = tmp.resolve("junk-prefixed.jar");
+        Files.write(junkFront, ("SFXstub".getBytes(StandardCharsets.UTF_8)));
+        Files.write(junkFront, cleanBytes, java.nio.file.StandardOpenOption.APPEND);
+        int rcFront;
+        try { Log.quiet = true; rcFront = Sign.verify(junkFront, null, fpA); } finally { Log.quiet = pq5; }
+        check(rcBack == 2 && rcFront == 2,
+                "appended-after-EOCD and prepended-before-first-header bytes are REFUSED, not silently tolerated (B5 F7)"
+                        + " (exits " + rcBack + "/" + rcFront + ") (P13.4)");
         try (JarFile jf = new JarFile(sg.out.toFile())) {
             check(jf.getEntry(sg.names.sigFile) != null,
                     "signed build carries its seeded signature entry " + sg.names.sigFile);
@@ -1514,6 +1570,11 @@ public final class SelfTest {
         z.putNextEntry(new ZipEntry(name));
         z.write(data);
         z.closeEntry();
+    }
+
+    /** true if the runnable threw (used for must-reject checks like short fingerprint pins). */
+    static boolean thrown(Runnable r) {
+        try { r.run(); return false; } catch (RuntimeException e) { return true; }
     }
 
     static void check(boolean ok, String what) {

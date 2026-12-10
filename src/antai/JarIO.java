@@ -86,7 +86,7 @@ public final class JarIO {
                 offset += writeRaw(os, cd, crc, e.name, e.data, e.comment, e.extra, e.time, offset, e.store);
                 count++;
                 for (byte[] dup : e.dups) {
-                    offset += writeRaw(os, cd, crc, e.name, dup, "duplicate-of-record (amended)", null, e.time + 1000, offset, true);
+                    offset += writeRaw(os, cd, crc, e.name, dup, Sign.DUP_COMMENT, null, e.time + 1000, offset, true);
                     count++;
                 }
             }
@@ -157,6 +157,7 @@ public final class JarIO {
         return lh.size() + payload.length;
     }
 
+    /** DOS time fields for an epoch-millis value (write format). */
     static int[] dosDateTime(long millis) {
         if (millis <= 0) return new int[]{0, (1980 - 1980 << 9) | (1 << 5) | 1};
         // Pinned to UTC on purpose: DOS timestamps are wall-clock fields, and using the JVM's
@@ -167,6 +168,28 @@ public final class JarIO {
         int dt = (t.getHour() << 11) | (t.getMinute() << 5) | (t.getSecond() / 2);
         int dd = ((year - 1980) << 9) | (t.getMonthValue() << 5) | t.getDayOfMonth();
         return new int[]{dt, dd};
+    }
+
+    /** DOS (time,date) fields for an epoch-millis value, in the writer's canonical UTC form. */
+    static long[] dosFields(long millis) {
+        int[] td = dosDateTime(millis);
+        return new long[]{td[0], td[1]};
+    }
+
+    /**
+     * Canonical on-disk value of a timestamp: the zip stores DOS time at 2-second resolution,
+     * so a read-back getTime() is the DOS round-trip of what the writer was handed. The seal's
+     * row hash must fold THIS value (pack-time and verify-time would otherwise disagree on
+     * any odd/even second boundary).
+     */
+    static long dosRoundTrip(long millis) {
+        if (millis <= 0) return 0;
+        int[] td = dosDateTime(millis);
+        int dt = td[0], dd = td[1];
+        int sec = (dt & 0x1F) * 2, minute = (dt >>> 5) & 0x3F, hour = (dt >>> 11) & 0x1F;
+        int day = dd & 0x1F, month = (dd >>> 5) & 0x0F, year = 1980 + ((dd >>> 9) & 0x7F);
+        return java.time.LocalDateTime.of(year, Math.max(1, month), Math.max(1, day), hour, minute, sec)
+                .toInstant(java.time.ZoneOffset.UTC).toEpochMilli();
     }
 
     static void le16(java.io.ByteArrayOutputStream o, int v) { o.write(v & 0xff); o.write((v >>> 8) & 0xff); }

@@ -76,33 +76,144 @@ public final class Sign {
     }
 
     /**
-     * P13.3: canonical content digest over the final jar — SHA-256 of the sorted multiset of
-     * `name\u0000sha256(content)\u0001occurrence` rows, so it is independent of zip ordering,
-     * compression and container metadata while still covering duplicate decoy entries: each
-     * physical copy of a name gets its own occurrence index in write order (Pack writes an
-     * entry's `dups` immediately after the original, and ZipFile reads back in that order, so
-     * pack-time and verify-time row up the same copy). Adding, dropping or editing ANY entry —
-     * including one byte-flip in a duplicate that first/last-winner loaders would disagree about
-     * — changes the digest. Directory entries are skipped (loaders synthesize them
-     * inconsistently). The .sig entry itself must not be in the set at signing time and is
-     * excluded by name at verify time.
+     * P13.3 (v2 rows, red-team B5): canonical content digest over the FINAL jar bytes as the
+     * loader will see them. One row per PHYSICAL entry — originals and each decoy duplicate —
+     * keyed `name \0 sha256(content) [\1 occurrence] \1 sha256(extra|comment|time)`:
+     *  - directory entries are NOT skipped: they can carry arbitrary payloads in their extra
+     *    field, and excluding them let smuggled bytes ride outside a "FULL-JAR" seal (B5 F3);
+     *  - extra fields, per-entry comments and timestamps are folded into the row hash, so
+     *    metadata forgery ("reviewed - OK" comments, re-dated entries) breaks the seal;
+     *  - occurrence index counts same-name copies in WRITE order; JarIO.write emits an entry's
+     *    dups right after the original (fixed dup comment, extra=null, time+1000) and ZipFile
+     *    reads the central directory back in that same order, so pack-time and file-time rows
+     *    match. Adding, dropping or editing ANY physical entry — including one byte-flip in a
+     *    duplicate — changes the digest.
+     * The .sig entry itself must not be in the set at signing time and is excluded by name at
+     * verify time.
      */
-    public static String entriesDigest(java.util.Collection<JarIO.Entry> entries) {
+    /**
+     * Compute rows over a jar FILE: physical entry order with RAW DOS (dt,dd) time fields taken
+     * from the local headers. The JDK's ZipEntry.getTime() decodes DOS wall-clock fields through
+     * the JVM default zone, which would make the verifier timezone-dependent; hashing the raw
+     * pair the writer stored keeps pack-side and file-side rows identical in every zone.
+     * Returns null (caller falls back to the JarIO shape) on any walk desync or exotic layout.
+     */
+    public static java.util.List<String> rowsOfJar(Path jar) throws java.io.IOException {
+        return rowsOfJar(jar, java.util.Set.of());
+    }
+
+    /** File-side canonical rows; entries named in {@code skip} (the seal entry/entries) get no row. */
+    public static java.util.List<String> rowsOfJar(Path jar, java.util.Set<String> skip) throws java.io.IOException {
+        JarIO j = JarIO.load(jar);
+        byte[] raw = Files.readAllBytes(jar);
+        java.util.List<String> names = new java.util.ArrayList<>();
+        java.util.List<long[]> times = new java.util.ArrayList<>();
+        int recs = findEndOfArchive(raw) >= 0 ? centralDirWalk(raw, names, times) : -1;
+        if (recs < 0 || recs != j.entries.size()) return null;
+        for (int k = 0; k < recs; k++) if (!names.get(k).equals(j.entries.get(k).name)) return null;
+        // central-directory record order == ZipFile iteration order == JarIO.load order.
         java.util.Map<String, Integer> seen = new java.util.HashMap<>();
         java.util.TreeSet<String> rows = new java.util.TreeSet<>();
-        for (JarIO.Entry e : entries) {
-            if (e.name.endsWith("/")) continue;
-            rows.add(entryRow(e.name, Watermark.sha256(e.data), seen));
-            for (byte[] d : e.dups) rows.add(entryRow(e.name, Watermark.sha256(d), seen));
+        for (int k = 0; k < recs; k++) {
+            JarIO.Entry e = j.entries.get(k);
+            if (skip.contains(e.name)) continue;
+            if (DUP_COMMENT.equals(e.comment))
+                rows.add(entryRow(e.name, e.data, null, DUP_COMMENT, times.get(k), seen));
+            else
+                rows.add(entryRow(e.name, e.data, e.extra, e.comment, times.get(k), seen));
+        }
+        return new java.util.ArrayList<>(rows);
+    }
+
+    /**
+     * Walk the central directory, collecting DOS (dt,dd) per entry name in record order.
+     * Returns the record count, or -1 if the directory cannot be walked or disagrees with
+     * ZipFile's view (then the caller falls back to the container-metadata-free shape).
+     */
+    static int centralDirWalk(byte[] raw, java.util.List<String> names, java.util.List<long[]> times) {
+        int min = Math.max(0, raw.length - (0xFFFF + 22));
+        for (int i = raw.length - 22; i >= min; i--) {
+            if (le32(raw, i) != 0x06054b50) continue;
+            int count = rd16(raw, i + 10);
+            long cdOff = rd32(raw, i + 16) & 0xFFFFFFFFL;
+            if (cdOff == 0xFFFFFFFFL || count == 0xFFFF) return -1;   // zip64: refuse
+            int p = (int) cdOff;
+            for (int k = 0; k < count; k++) {
+                if (p + 46 > raw.length || le32(raw, p) != 0x02014b50) return -1;
+                int dt = rd16(raw, p + 12), dd = rd16(raw, p + 14);
+                int nlen = rd16(raw, p + 28), xlen = rd16(raw, p + 30), clen = rd16(raw, p + 32);
+                if (p + 46 + nlen + xlen + clen > raw.length) return -1;
+                names.add(new String(raw, p + 46, nlen, StandardCharsets.UTF_8));
+                times.add(new long[]{dt, dd});
+                p += 46 + nlen + xlen + clen;
+            }
+            return count;
+        }
+        return -1;
+    }
+
+    public static String entriesDigestFile(Path jar, java.util.Set<String> skip) throws java.io.IOException {
+        java.util.List<String> rows = rowsOfJar(jar, skip);
+        if (rows == null) {
+            java.util.List<JarIO.Entry> es = new java.util.ArrayList<>();
+            for (JarIO.Entry e : JarIO.load(jar).entries) if (!skip.contains(e.name)) es.add(e);
+            rows = rowsOfCollection(es);
+        }
+        String dbg = System.getenv("ANTAI_DEBUG_ROWS");
+        if (dbg != null) {
+            try { Files.write(Path.of(dbg + ".file"), String.join("\n", rows).getBytes(StandardCharsets.UTF_8)); }
+            catch (java.io.IOException ignored) { }
         }
         StringBuilder b = new StringBuilder();
         for (String r : rows) b.append(r).append('\n');
         return hexOf(Watermark.sha256(b.toString().getBytes(StandardCharsets.UTF_8)));
     }
 
-    static String entryRow(String name, byte[] content, java.util.Map<String, Integer> seen) {
+    static java.util.List<String> rowsOfCollection(java.util.Collection<JarIO.Entry> entries) {
+        java.util.Map<String, Integer> seen = new java.util.HashMap<>();
+        java.util.TreeSet<String> rows = new java.util.TreeSet<>();
+        for (JarIO.Entry e : entries) {
+            if (DUP_COMMENT.equals(e.comment))
+                rows.add(entryRow(e.name, e.data, null, DUP_COMMENT, JarIO.dosFields(e.time), seen));
+            else {
+                rows.add(entryRow(e.name, e.data, e.extra, e.comment, JarIO.dosFields(e.time), seen));
+                for (byte[] d : e.dups)
+                    rows.add(entryRow(e.name, d, null, DUP_COMMENT, JarIO.dosFields(e.time + 1000), seen));
+            }
+        }
+        return new java.util.ArrayList<>(rows);
+    }
+
+    public static String entriesDigest(java.util.Collection<JarIO.Entry> entries) {
+        String dbg = System.getenv("ANTAI_DEBUG_ROWS");
+        java.util.List<String> rows = rowsOfCollection(entries);
+        StringBuilder b = new StringBuilder();
+        for (String r : rows) b.append(r).append('\n');
+        String hex = hexOf(Watermark.sha256(b.toString().getBytes(StandardCharsets.UTF_8)));
+        if (dbg != null) {
+            try { Files.write(Path.of(dbg + "." + hex.substring(0, 16)), String.join("\n", rows).getBytes(StandardCharsets.UTF_8)); }
+            catch (java.io.IOException ignored) { }
+        }
+        return hex;
+    }
+
+    /** JarIO.write stamps this on every decoy duplicate; doubles as the file-side dup marker. */
+    static final String DUP_COMMENT = "duplicate-of-record (amended)";
+
+    static String entryRow(String name, byte[] content, byte[] extra, String comment, long[] dosTime,
+                           java.util.Map<String, Integer> seen) {
         int n = seen.merge(name, 1, Integer::sum) - 1;
-        return name + "\u0000" + hexOf(Watermark.sha256(content)) + (n == 0 ? "" : "\u0001" + n);
+        ByteArrayOutputStream md = new ByteArrayOutputStream();
+        try {
+            md.write(extra == null ? 0 : extra.length);
+            if (extra != null) md.write(extra);
+            byte[] c = comment == null ? new byte[0] : comment.getBytes(StandardCharsets.UTF_8);
+            md.write(c, 0, c.length);
+            for (int i = 0; i < 2; i++)
+                for (int b = 0; b < 2; b++) md.write((int) ((dosTime[i] >>> (8 * b)) & 0xFF));
+        } catch (java.io.IOException ignored) { }
+        return name + "\u0000" + hexOf(Watermark.sha256(content)) + (n == 0 ? "" : "\u0001" + n)
+                + "\u0001" + hexOf(Watermark.sha256(md.toByteArray()));
     }
 
     static String hexOf(byte[] d) {
@@ -121,7 +232,10 @@ public final class Sign {
     static String normFp(String fp) {
         if (fp == null || fp.isBlank()) return null;
         String h = fp.replaceAll("[^0-9A-Za-z]", "").toUpperCase(java.util.Locale.ROOT);
-        if (h.length() < 8) throw new IllegalArgumentException("--expect-fp needs at least 8 hex chars (got: " + fp + ")");
+        // B5 F5: an 8-hex (32-bit) prefix collides in minutes against a generated key set;
+        // pins must carry at least 64 bits of the fingerprint.
+        if (h.length() < 16) throw new IllegalArgumentException(
+                "--expect-fp needs at least 16 hex chars (64 bits — B5 measured 8-hex collides in ~7 min); got: " + fp);
         return h;
     }
 
@@ -134,6 +248,41 @@ public final class Sign {
     static String oneLine(String s) {
         return s == null ? "" : s.replaceAll("\\R", " ").trim();
     }
+
+    /**
+     * Offset just past the real end of the zip archive (central directory + EOCD + comment),
+     * or -1 if no end-of-central-directory record exists. Used to spot appended bytes (B5 F7).
+     */
+    static int findEndOfArchive(byte[] raw) {
+        int min = Math.max(0, raw.length - (0xFFFF + 22));
+        for (int i = raw.length - 22; i >= min; i--) {
+            if (le32(raw, i) == 0x06054b50) {
+                long cdOff = rd32(raw, i + 16) & 0xFFFFFFFFL;
+                long cdSize = rd32(raw, i + 12) & 0xFFFFFFFFL;
+                int clen = rd16(raw, i + 20);
+                long end = (long) i + 22 + clen;
+                if (cdOff == 0xFFFFFFFFL) {   // zip64: trust EOCD position, sizes are in the 64 records
+                    if (i >= 20 && le32(raw, i - 20) == 0x07064b50) end = i;
+                } else if (cdOff + cdSize > i) {
+                    return -1;   // corrupt/foreign archive
+                }
+                return end > raw.length ? -1 : (int) end;
+            }
+        }
+        return -1;
+    }
+
+    /** Offset of the first local file header (PK\x03\x04), or -1; >0 means junk/SFX prefix. */
+    static int firstLocalHeaderOffset(byte[] raw) {
+        int cd = findEndOfArchive(raw);
+        for (int i = 0; i + 4 <= (cd < 0 ? raw.length : cd); i++)
+            if (le32(raw, i) == 0x04034b50) return i;
+        return -1;
+    }
+
+    static int rd16(byte[] b, int o) { return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8); }
+    static int rd32(byte[] b, int o) { return rd16(b, o) | (rd16(b, o + 2) << 16); }
+    static long le32(byte[] b, int o) { return rd32(b, o) & 0xFFFFFFFFL; }
 
     // ------------------------------------------------------------------ verify side
 
@@ -168,35 +317,67 @@ public final class Sign {
             System.out.println("verify: no META-INF/MANIFEST.MF in jar — nothing is signed");
             return 2;
         }
-        JarIO.Entry sigE = null;
-        Map<String, String> f = null;
+        // B5 F4: an attacker can plant their OWN parseable seal BEFORE the licensor's (any
+        // META-INF name) and have the old "first parseable wins" verify pick theirs, while the
+        // authentic seal rode inside THEIR digest as undigested dead weight — and getEntry()
+        // would hand an auditor the forgery under the real filename. Fail CLOSED on multiple
+        // distinct seals; identical copies of one seal are the tool's own dup-decoy shape.
+        java.util.List<JarIO.Entry> sealEntries = new java.util.ArrayList<>();
+        java.util.Set<String> sealBodies = new java.util.HashSet<>();
         for (JarIO.Entry e : j.entries) {
             if (e.name.startsWith("META-INF/") && e.data.length > 40 && e.data.length < 8192) {
                 Map<String, String> p = parseSigEntry(e.data);
-                if (p != null) { sigE = e; f = p; break; }
+                if (p != null) { sealEntries.add(e); sealBodies.add(new String(e.data, StandardCharsets.ISO_8859_1)); }
             }
         }
-        if (f == null) {
+        if (sealEntries.isEmpty()) {
             System.out.println("verify: " + jar + " carries no AntAI build signature (packed without --signing-key)");
             return 2;
         }
+        if (sealBodies.size() > 1) {
+            System.out.println("verify: FAIL — " + sealEntries.size() + " DIFFERENT AntAI seals present ("
+                    + sealEntries.stream().map(x -> x.name).reduce((a, b) -> a + ", " + b).orElse("")
+                    + "); a stacked-seal jar is a masking attack, refusing to pick a winner");
+            return 2;
+        }
+        JarIO.Entry sigE = sealEntries.get(0);
+        Map<String, String> f = parseSigEntry(sigE.data);
         System.out.println("verify: signature entry " + sigE.name + " (alg=Ed25519, cover=" + f.get("cover") + ")");
+        // B5 F7: out-of-archive bytes (prepend before the first local header / append after the
+        // EOCD-comment end) are invisible to an entry-set digest but CAN hide payloads; the JDK
+        // tolerates them, so verify says so and refuses. Cheap to check from the raw file.
+        byte[] raw = Files.readAllBytes(jar);
+        int cd = findEndOfArchive(raw);
+        if (cd < 0) { System.out.println("verify: FAIL — no zip end-of-archive record, not a readable jar"); return 2; }
+        if (cd != raw.length) {
+            System.out.println("verify: FAIL — " + (raw.length - cd) + " bytes appended after the zip archive");
+            return 2;
+        }
+        int firstHdr = firstLocalHeaderOffset(raw);
+        if (firstHdr < 0) { System.out.println("verify: FAIL — no local entry header found"); return 2; }
+        if (firstHdr > 0) {
+            System.out.println("verify: FAIL — " + firstHdr + " bytes prepended before the first zip entry (SFX/junk prefix)");
+            return 2;
+        }
         byte[] want = Base64.getDecoder().decode(f.get("digest"));
         byte[] have = Watermark.sha256(mf.data);
         if (!java.util.Arrays.equals(want, have)) {
             System.out.println("verify: FAIL — MANIFEST.MF digest mismatch, the manifest was edited after signing");
             return 2;
         }
-        System.out.println("  manifest digest   : sha-256 OK (" + f.get("who") + ", built " + f.get("built") + ")");
+        System.out.println("  manifest digest   : sha-256 OK (" + f.get("who") + " [self-attested label], built " + f.get("built") + ")");
         // P13.3: recompute the full-jar content digest and fold it into the signed payload.
         String payloadEnts = null;
         String entsHex = f.get("entries");
         if (entsHex != null) {
             java.util.List<JarIO.Entry> cover = new java.util.ArrayList<>();
-            for (JarIO.Entry e : j.entries) if (!e.name.equals(sigE.name)) cover.add(e);
-            String haveEnts = entriesDigest(cover);
+            java.util.Set<String> sealNames = new java.util.HashSet<>();
+            for (JarIO.Entry se : sealEntries) sealNames.add(se.name);
+            for (JarIO.Entry e : j.entries) if (!sealNames.contains(e.name)) cover.add(e);
+            String haveEnts = entriesDigestFile(jar, sealNames);
             if (!haveEnts.equalsIgnoreCase(entsHex.trim())) {
-                System.out.println("verify: FAIL — jar content digest mismatch: entries were added, removed or edited after signing");
+                System.out.println("verify: FAIL — jar content digest mismatch: entries, entry metadata"
+                        + " (comments/extra/times) or archive layout were changed after signing");
                 return 2;
             }
             payloadEnts = haveEnts;
@@ -249,15 +430,16 @@ public final class Sign {
             }
         }
         if (pinned)
-            System.out.println("verify: OK — build is authentic and PINNED to the authorized key (signer label '" + f.get("who") + "')");
+            System.out.println("verify: OK — build is authentic and PINNED to the authorized key (signer label '"
+                    + f.get("who") + "' is self-attested metadata, not the key identity)");
         else {
             System.out.println("verify: OK — the seal is INTERNALLY CONSISTENT for signer label '" + f.get("who") + "'");
             System.out.println("  NOTE: that label is SELF-ATTESTED — the key travels in the jar, so anyone with any");
             System.out.println("  private key can re-sign anything and have `verify` call it authentic. This result");
             System.out.println("  proves nobody edited the jar AFTER this key signed it, not WHO the key belongs to.");
             System.out.println("  For a real identity claim pin the licensor key: --expect-fp "
-                    + fp.replace(":", "").substring(0, 8)
-                    + " (published fingerprint prefix) or --signing-key <their.pub.pem>");
+                    + fp.replace(":", "").substring(0, 16)
+                    + " (published fingerprint, 16+ hex) or --signing-key <their.pub.pem>");
         }
         return 0;
     }
