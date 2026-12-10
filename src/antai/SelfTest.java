@@ -1114,10 +1114,13 @@ public final class SelfTest {
             int secFor = (int) secM.invoke(null, java.util.Base64.getEncoder()
                     .encodeToString(kpB.getPublic().getEncoded()), wmS, digV, covV, secV);
             check(!pkS.isEmpty() && covV != null && secV != null
+                            && "true".equals(sma.getValue("Can-Retransform-Classes"))
+                            && gsName.equals(sma.getValue("Premain-Class")) && gsName.equals(sma.getValue("Agent-Class"))
                             && secOk == 0 && secCov == 512 && secDel == 512 && secFor == 512,
                     "sec-sig sigil: armed guardian verifies its signed digest+coverage binding, and COVERAGE-ATTR "
                             + "DELETION/EDIT or a foreign-key sigil fails CLOSED 512 (B5 F1: red-team C2's "
-                            + "two-attribute-deletion path now lights up instead of disarming)");
+                            + "two-attribute-deletion path now lights up instead of disarming); manifest declares "
+                            + "Premain-Class/Agent-Class/Can-Retransform so the agent witness is actually armable");
             byte[] mfb = jf.getInputStream(jf.getJarEntry("META-INF/MANIFEST.MF")).readAllBytes();
             String sealText = new String(jf.getInputStream(jf.getJarEntry(sg.names.sigFile)).readAllBytes(),
                     StandardCharsets.ISO_8859_1);
@@ -1170,6 +1173,21 @@ public final class SelfTest {
             check(orJar == 0 && orDir == 2048 && dfS == 0,
                     "armed guardian: jar-origin 0 / directory-shadow-load 2048 (E6b), definedFlags inert 0 "
                             + "without Instrumentation (E6c witness, no agent no cost)");
+            // P13.4b live smoke: run the signed jar as a REAL -javaagent in a child JVM. This is the
+            // only path that exercises watch()/addTransformer/retransform wiring end to end.
+            boolean agentRan = false;
+            try {
+                Process pr = new ProcessBuilder(
+                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                        "-javaagent:" + sg.out.toAbsolutePath(),
+                        "-cp", stub.toAbsolutePath().toString(), "-version")
+                        .redirectErrorStream(true).start();
+                String po = new String(pr.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                agentRan = pr.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+                        && pr.exitValue() == 0 && po.contains("[" + sg.names.logTag + "]");
+            } catch (Exception ignored) { }
+            check(agentRan, "signed jar loads as a real -javaagent: premain arms the define-bytes watcher "
+                    + "and the check thread, telemetry line appears, child JVM exits 0 (P13.4b live smoke)");
 
             // P6.1/P7.12 manifest identity: license VERBATIM, facts in dedicated attrs,
             // composed product identity for a reading agent to verify against the storefront

@@ -337,6 +337,15 @@ public final class Pack {
         a.putValue(H + "Contact", oneLine(corpus.contact()));
         if (guardianDigest != null) {
             a.putValue(H + "Guardian-Digest", guardianDigest);
+            // P13.4b: declare the agent channels the guardian class actually implements. Without
+            // these attributes the JVM refuses -javaagent:<jar>, so the define-bytes witness
+            // (bit 1024) was unreachable in the field; with them, premain/agentmain arm it.
+            // Can-Retransform/Can-Redefine grant exactly what definedFlags() consumes.
+            String gDot = guardianInternal.replace('/', '.');
+            a.putValue("Premain-Class", gDot);
+            a.putValue("Agent-Class", gDot);
+            a.putValue("Can-Retransform-Classes", "true");
+            a.putValue("Can-Redefine-Classes", "true");
             // P13.1: coverage digests over sampled REAL classes. The self-digest alone is one
             // edit from forged (attacker edits a class, rewrites Guardian-Digest with their own
             // hash of an untouched guardian copy). 16 sealed digests across the actual payload
