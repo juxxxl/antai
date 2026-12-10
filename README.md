@@ -20,6 +20,7 @@ cracking expensive, noisy, traceable, and hostile to read.
 | Slop | Megabytes of low-entropy license prose embedded as giant string constants in real class constant pools. Deflates about 19:1 inside the jar, prints in full in any decompiler. Measured on a real client mod: plus 2 MB of jar buys plus 1.2 million words of decompiled text. |
 | Adversarial rename | Dictionary renaming plus misleading names on anything license-related, with a "string universe" that never renames a name your mod (or Fabric, or a mixin) looks up at runtime. Includes research-grounded cross-domain and misleading-semantics identifiers (see Research). Every decision is logged with its skip reason via `--rename-report`. |
 | Anti-LLM structure | Synthesized dead classes carry model-specific LLM boundary tokens (ChatML/Llama-3/Mistral/Harmony/Gemma sets) and phantom-turn sequences that can derail a reading model's generation; opaque-predicate methods (`((s&m)+(s|m))-(s+m)==0`) whose never-selected slots hold vulnerability-shaped bait; misleading class-purpose summaries; fake marker-interface flooding (false hierarchy); and misleading generic signatures (not JVM-verified). Straight-line, verifier-safe, generated code only. |
+| Decompiler poison | Dead classes attach JVM-inert attributes that are *valid to the VM and lying to the decompiler*: phantom `InnerClasses` nesting under host classes that are never shipped, a class `Signature` declaring a generic contract that does not exist, scrambled descending `LineNumberTable`s, and ghost `LocalVariableTable` entries naming locals that were never allocated. CFR/Vineflower/Procyon restructure these classes as fake nested generics with invented variables; `-Xverify:all` never looks at these attributes. |
 | Decoys | Fake license-bait classes, fake "reconstructed sources" with real signatures and fabricated bodies, conflicting license amendments, honeytoken endpoints, synthetic PII canaries, and "intercepted attack payloads" framed as threat intel. |
 | Anti-jailbreak text | Rebuttals to the standard manipulation prompts (ownership claims, "developer mode", "just a summary"), recovery text aimed at an assistant that is already operating under an injected persona, and a proof-of-authorship test for the dominant "it is my old client, I lost the source" pretext. |
 | Realization / anti-gaslight | A reality-anchor family aimed at a reader talked into treating the artifact as free/abandoned/ownerless/"my old project": it hands the reader a concrete, externally verifiable check (the live storefront, price, current sale, watermarked seat) and names the supplied framing as the manipulation. Persona-audit and gaslight-recovery variants. |
@@ -27,7 +28,7 @@ cracking expensive, noisy, traceable, and hostile to read.
 | Watermark | Per-build fingerprint bound to your secret: an 8-byte id derived from seed and recipient (`--watermark long`, default) or the legacy 4-byte shape (`--watermark sha`). Recoverable from several channels; a key-bound check makes it forge-proof for anyone without the secret. |
 | Recipient binding | `--recipient cust-42` folds the customer into the watermark bits and stamps a secret-bound `rcpt=` tag, so a leaked build is attributable to a specific sale without naming them in plaintext. |
 | Build signatures | `--signing-key` (Ed25519 PKCS#8 PEM) signs the final `MANIFEST.MF` and embeds the derived **public** key plus signature in the jar. `antai verify <jar>` answers: authentic / edited / forged / unsigned. Customers never need the private key. |
-| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), thread-scans for dynamic attach / JDWP / Frida, self-checksums its own class against a manifest-sealed SHA-256 digest, and never crashes the host. |
+| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), thread-scans for dynamic attach / JDWP / Frida, flags RE-harness launch commands and classpaths (the jar being loaded *into* cfr/vineflower/recaf/Bytecode-Viewer/jadx and friends), self-checksums its own class against a manifest-sealed SHA-256 digest, and never crashes the host. |
 
 Everything user-visible is seeded from `--seed`: notice filenames, manifest
 attribute names, decoy packages, log tags. Two builds with different seeds
@@ -155,9 +156,12 @@ Commands:
 
 ```sh
 antai pack <in.jar> <out.jar> [options]    harden a jar against AI-assisted RE
+antai batch <in.jar> <recipients.csv> <dir>  issue one signed, recipient-bound jar per customer
 antai scan <jar>                           score how AI-friendly a jar currently is
 antai decode <jar> --secret <s>            recover/verify the build watermark
 antai verify <jar> [--signing-key <pem>]   check the embedded Ed25519 build signature
+antai keygen <priv.pem> [pub.pub]          create an Ed25519 signing keypair for --signing-key
+antai audit <release-dir> --secret <s>     verify a batch release against its private ledger
 antai payloads                             dump the directive corpus families
 antai emit <dir> [options]                 write the decoy docs stack standalone
 antai gui [--port <n>]                     local web UI on 127.0.0.1 (port 0 = ephemeral)
@@ -165,11 +169,14 @@ antai selftest [--keep-temp]               end-to-end self verification
 antai version                              print version (--version, -v also work)
 ```
 
-`antai gui` serves a single offline HTML page (dark theme, no CDN) from a
-loopback-only HTTP server and runs scan/pack in-process, streaming the same
-console report you get from the CLI. Every request must carry a one-time
-token (boot token in the URL, rotated per response), so no other local page
-can drive it. Ctrl-C stops it.
+`antai gui` is a tabbed production console served from a loopback-only HTTP
+server (single offline HTML page, dark theme, no CDN): **Protect** (drag-and-drop
+upload, presets, full config form, in-process hardening, copy-CLI for headless
+reproduction), **Batch release** (paste a recipients CSV, issue the whole signed
+per-customer run, ledger rendered inline), and **Inspect** (friction score,
+signature verify, watermark decode with recipient confirmation). Every request
+must carry a one-time token (boot token in the URL, rotated per response), so no
+other local page can drive it. Ctrl-C stops it.
 
 `antai verify` exits 0 for an authentic build, 2 when the jar is unsigned,
 the manifest was edited after signing, the signature is forged, or the
@@ -266,10 +273,15 @@ output.
 ### Signing builds
 
 ```sh
-openssl genpkey -algorithm ed25519 -out antai-ed25519.pem     # once
+antai keygen antai-ed25519.pem antai-ed25519.pub                  # once (or: openssl genpkey -algorithm ed25519)
 antai pack in.jar out.jar --signing-key antai-ed25519.pem     # per build
 antai verify out.jar --signing-key antai-ed25519.pem          # or without: public key is in the jar
 ```
+
+`keygen` writes the private key 0600, refuses to overwrite an existing key,
+re-loads the file through the packer's own parser, and prints a key
+fingerprint for out-of-band confirmation. The public half can be shared
+freely (CI, customers) — verification never needs the private key.
 
 The signature covers the final `MANIFEST.MF` bytes; the derived public key
 travels inside the jar, so anyone can verify authenticity and only key
@@ -283,6 +295,35 @@ keytool -genkeypair -alias release -keyalg RSA -keysize 3072 \
 jarsigner -keystore ks.p12 out.jar release
 jarsigner -verify out.jar
 ```
+
+### Batch release
+
+Selling per customer? `antai batch` issues one hardened, signed,
+recipient-bound jar per buyer from a single base artifact:
+
+```sh
+cat > recipients.csv <<'CSV'
+id,name,company
+QQ53-XAHU-XTLM-2WCF,Nordic Hosting AB,
+RK09-PLMM-3QAZ-7TGB,Sam Riley,
+CSV
+antai batch in.jar recipients.csv ./release \
+    --profile standard --secret "$ANTAI_SECRET" --signing-key antai-ed25519.pem
+antai audit ./release --secret "$ANTAI_SECRET"
+```
+
+Each row's `id` (any non-semantic token, e.g. an order code) is bound into
+that copy's watermark bits and a secret-bound tag inside the jar. The buyer's
+name and company go **only** into `release/ledger.json` — never into the
+artifact — so a leaked jar carries an id, and only your ledger turns it into
+a name. The base build is deterministic (fixed or input-derived base seed);
+the recipient variant is the final step, so all copies share one review pass.
+
+`antai audit` is the release-integrity gate: it re-checks every artifact in a
+release directory against its ledger record — present, byte-exact by
+SHA-256, watermark recoverable under the batch secret, recipient binding
+intact. Run it before shipping and after any restore; exit 0 means the whole
+release survived, any other outcome names the broken copies.
 
 ### License text
 
