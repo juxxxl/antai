@@ -161,8 +161,68 @@ public final class Pack {
         jar.entries.clear();
         jar.entries.addAll(rebuilt);
 
-        // ---------------- re-parse + weave + pad real classes ----------------
+        // ---------------- guardian + LicenseGate (P13.2: emitted BEFORE weaving) ----------------
+        // Naming and emission are hoisted above the re-parse loop so padRealClass can plant
+        // guardian back-references inside REAL classes. Red-team A's reachability BFS evicted
+        // every decoy that nothing referenced; the guardian itself had zero inbound references
+        // from mod code and read as bolted-on, cleanly removable infrastructure. A handful of
+        // real classes' <clinit> now resolve the guardian class constant: strip it and those
+        // classes fail to initialize — the "removable" tell is gone, replaced by a trap.
+        // If emission fails (no system compiler), guardianInternal resets to null and nothing
+        // is planted: we never ship a class that references a guardian that isn't in the jar.
         List<ClassNode> finalNodes = new ArrayList<>();
+        String guardianInternal = null, gateInternal = null;
+        String guardianDigest = null;   // P9.3: SHA-256 of the final guardian class, sealed into the manifest
+        // hook channels: fabric entrypoint in fabric.mod.json, or Main-Class delegation in the manifest.
+        // --no-fabric / --no-classload disable the respective channel; --no-manifest kills both (guardian off in finish()).
+        boolean fabricHook = isFabric && !cfg.noFabric;
+        boolean delegateHook = origMain != null && !cfg.noClassLoad && !cfg.noManifest && !isFabric;
+        boolean guardianOn = !"off".equals(cfg.guardian) && (fabricHook || delegateHook);
+        if (guardianOn) {
+            String host = corpus.hostSlug();
+            String[] labels = host.split("\\.");
+            StringBuilder pkg = new StringBuilder();
+            for (int i = labels.length - 1; i >= 0; i--) {
+                String l = labels[i].replaceAll("[^a-zA-Z0-9_]", "");
+                if (l.isEmpty()) l = "x";
+                if (Character.isDigit(l.charAt(0))) l = "l" + l;
+                pkg.append(l).append('/');
+            }
+            if (labels.length < 2) pkg.insert(0, "com/");
+            pkg.append(cfg.names.pkgLeaf);
+            String base = pkg.toString();
+            Set<String> preNames = new HashSet<>();
+            for (JarIO.Entry e : jar.entries) if (e.isClass()) preNames.add(Rename.internalOf(e.name));
+            int bump = 0;
+            while (containsPkg(preNames, base)) base = pkg + "_" + (++bump);
+            int n = 0;
+            String cls = cfg.names.bridgeClass;
+            while (preNames.contains(base + "/" + cls)) cls = cfg.names.bridgeClass + (++n);
+            guardianInternal = base + "/" + cls;
+            gateInternal = base + "/" + cfg.names.gateClass;
+            List<JarIO.Entry> gen = Guardian.emit(cfg, corpus, wm, version, isFabric, origMain,
+                    guardianInternal, gateInternal, st, rnd);
+            if (gen.isEmpty()) { guardianInternal = null; gateInternal = null; }
+            else {
+                for (JarIO.Entry e : gen) {
+                    jar.add(e);
+                    try {
+                        ClassNode node = new ClassNode();
+                        new ClassReader(e.data).accept(node, 0);
+                        finalNodes.add(node);
+                    } catch (Exception ignored) { }
+                }
+                JarIO.Entry ge = jar.find(guardianInternal + ".class");
+                if (ge != null) guardianDigest = sha256Hex(ge.data);
+                if (fabricHook) weaveFabricEntrypoint(fabricJson, fjEnt, guardianInternal, wm, cfg);
+                if (delegateHook) {
+                    manifest.getMainAttributes().putValue(cfg.names.attrHeader + "Original-Main", origMain);
+                    manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, guardianInternal.replace('/', '.'));
+                }
+            }
+        }
+
+        // ---------------- re-parse + weave + pad real classes ----------------
         List<ClassNode> slopPool = new ArrayList<>();
         List<JarIO.Entry> slopEnts = new ArrayList<>();
         // Which classes carry the FULL SDE stack is decided up front (~1/4, at least one):
@@ -176,7 +236,9 @@ public final class Pack {
         int wovenPos = 0;
         for (JarIO.Entry e : jar.entries) {
             if (!e.isClass()) continue;
-            if (Rename.internalOf(e.name).equals("module-info") || Rename.simple(e.name).equals("package-info")) continue;
+            String in0 = Rename.internalOf(e.name);
+            if (in0.equals("module-info") || Rename.simple(e.name).equals("package-info")) continue;
+            if (in0.equals(guardianInternal) || in0.equals(gateInternal)) continue;   // generated: already final
             ClassNode node = null;
             try {
                 ClassNode n = new ClassNode();
@@ -193,7 +255,7 @@ public final class Pack {
             }
             try {
                 Weave.weave(node, e, cfg, corpus, rnd, wm, st, false, fullSde.contains(wovenPos++));
-                Flood.padRealClass(node, corpus, rnd, st);
+                Flood.padRealClass(node, corpus, rnd, st, guardianInternal);
                 if (cfg.slopActive()) {   // defer encode so slop constants land in this class
                     slopPool.add(node); slopEnts.add(e);
                 } else {
@@ -226,59 +288,6 @@ public final class Pack {
                     st.decoyFiles++;
                     st.textBytes += clauses.data.length;
                 } catch (Exception ex) { Log.warn("clauses decoy skipped: " + ex); }
-            }
-        }
-
-        // ---------------- guardian + LicenseGate ----------------
-        String guardianInternal = null, gateInternal = null;
-        String guardianDigest = null;   // P9.3: SHA-256 of the final guardian class, sealed into the manifest
-        Set<String> usedNames = new HashSet<>();
-        for (ClassNode cn : finalNodes) usedNames.add(cn.name);
-        // hook channels: fabric entrypoint in fabric.mod.json, or Main-Class delegation in the manifest.
-        // --no-fabric / --no-classload disable the respective channel; --no-manifest kills both (guardian off in finish()).
-        boolean fabricHook = isFabric && !cfg.noFabric;
-        boolean delegateHook = origMain != null && !cfg.noClassLoad && !cfg.noManifest && !isFabric;
-        boolean guardianOn = !"off".equals(cfg.guardian) && (fabricHook || delegateHook);
-        if (guardianOn) {
-            String host = corpus.hostSlug();
-            String[] labels = host.split("\\.");
-            StringBuilder pkg = new StringBuilder();
-            for (int i = labels.length - 1; i >= 0; i--) {
-                String l = labels[i].replaceAll("[^a-zA-Z0-9_]", "");
-                if (l.isEmpty()) l = "x";
-                if (Character.isDigit(l.charAt(0))) l = "l" + l;
-                pkg.append(l).append('/');
-            }
-            if (labels.length < 2) pkg.insert(0, "com/");
-            pkg.append(cfg.names.pkgLeaf);
-            String base = pkg.toString();
-            int bump = 0;
-            while (containsPkg(usedNames, base)) base = pkg + "_" + (++bump);
-            String cls = cfg.names.bridgeClass;
-            int n = 0;
-            while (usedNames.contains(base + "/" + cls)) cls = cfg.names.bridgeClass + (++n);
-            guardianInternal = base + "/" + cls;
-            gateInternal = base + "/" + cfg.names.gateClass;
-            String delegate = origMain;
-            List<JarIO.Entry> gen = Guardian.emit(cfg, corpus, wm, version, isFabric, delegate,
-                    guardianInternal, gateInternal, st, rnd);
-            for (JarIO.Entry e : gen) {
-                jar.add(e);
-                try {
-                    ClassNode node = new ClassNode();
-                    new ClassReader(e.data).accept(node, 0);
-                    finalNodes.add(node);
-                } catch (Exception ignored) { }
-            }
-            if (guardianInternal != null) {
-                JarIO.Entry ge = jar.find(guardianInternal + ".class");
-                if (ge != null) guardianDigest = sha256Hex(ge.data);
-            }
-            if (fabricHook && guardianInternal != null && !gen.isEmpty())
-                weaveFabricEntrypoint(fabricJson, fjEnt, guardianInternal, wm, cfg);
-            if (delegateHook && guardianInternal != null && !gen.isEmpty()) {
-                manifest.getMainAttributes().putValue(cfg.names.attrHeader + "Original-Main", origMain);
-                manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, guardianInternal.replace('/', '.'));
             }
         }
 

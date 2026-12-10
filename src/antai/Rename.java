@@ -326,7 +326,7 @@ public final class Rename {
         String className(String pkg, String original, Set<String> taken, Map<String, Set<String>> pkgTaken) {
             Set<String> used = pkgTaken.computeIfAbsent(pkg, k -> new HashSet<>());
             for (int attempt = 0; attempt < 50; attempt++) {
-                String n = switch (rnd.nextInt(8)) {
+                String n = switch (rnd.nextInt(10)) {
                     case 0 -> "c" + hexWord(10 + rnd.nextInt(20));                       // c0x… leading digit-free but hex-soup
                     case 1 -> rnd.nextInt(10) + gloopIdent(6 + rnd.nextInt(8));           // leading digit: javac-illegal
                     case 2 -> baitName();                                                  // "PleaseDoNotReverseEngineer…"
@@ -334,6 +334,8 @@ public final class Rename {
                     case 4 -> combineSoup(gloopIdent(2 + rnd.nextInt(3)));                 // combining-mark soup
                     case 5 -> crossDomainIdent();                                          // unrelated-domain terms
                     case 6 -> misleadingName();                                            // wrong behavioral cue
+                    case 7 -> minifyName();                                                // proguard-style 1-2 chars
+                    case 8 -> (char) ('a' + rnd.nextInt(26)) + "" + (1 + rnd.nextInt(99)); // letter+digits: minified look
                     default -> corpus.gloopIdent();                                         // long legal-word camel soup
                 };
                 n = sanitize(n);
@@ -387,6 +389,16 @@ public final class Rename {
             String base = cfg.names.baitPool.get(rnd.nextInt(cfg.names.baitPool.size()));
             if (rnd.nextInt(3) == 0) base = base + "See" + Names.cap(cfg.names.w3);
             return base + "_" + hexWord(4);
+        }
+
+        /** P13.2 (red-team A): "already-short names = real, word-pairs = decoy" decoded the
+         *  whole layout on a minified payload. Dead classes draw this shape too, so name length
+         *  carries no signal. */
+        String minifyName() {
+            int len = 1 + rnd.nextInt(2);
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < len; i++) b.append((char) ('a' + rnd.nextInt(26)));
+            return b.toString();
         }
 
         /** Unrelated-domain identifier: breaks the application-domain semantic cue (P9.1). */

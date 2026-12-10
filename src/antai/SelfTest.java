@@ -570,6 +570,86 @@ public final class SelfTest {
                 found = (boolean) verM.invoke(null, "K-" + String.format("%08x", i) + "-PROD");
             check(keyOk && shortNo && junkNo && slotOfKey >= 0 && slotOfKey < 65536 && found,
                     "decoy gate verifies KEY + a real 1-in-65536 SHA-256 slot key, rejects junk (licensor-keygenable, not free-for-all, P13.1)");
+            // P13.2: MAGIC is DERIVED from the watermark (bit 4 is a live canary, not theater).
+            java.lang.reflect.Field fSalt = g.getDeclaredField("SALT"); fSalt.setAccessible(true);
+            java.lang.reflect.Field fWm = g.getDeclaredField("WM"); fWm.setAccessible(true);
+            java.lang.reflect.Field fExp = g.getDeclaredField("MAGIC_EXPECTED"); fExp.setAccessible(true);
+            int saltV = fSalt.getInt(null);
+            String wmV = (String) fWm.get(null);
+            int expV = fExp.getInt(null);
+            var moM = g.getMethod("magicOf", String.class, int.class);
+            String wmEdited = wmV.substring(1) + (wmV.charAt(0) == 'f' ? 'e' : 'f');
+            boolean magicOk = (int) moM.invoke(null, wmV, saltV) == expV
+                    && (int) moM.invoke(null, wmEdited, saltV) != expV;
+            check(magicOk, "guardian MAGIC derives from WM: any watermark edit trips bit 4 (patch canary live, not compile-time theater, P13.2)");
+            // P13.2: seal-presence probe — 256 only when a signed build lost its seal entry;
+            // inert (0) on unsigned builds, so honest offline packs never self-flag.
+            var sfM = g.getMethod("sealFlags", String.class, boolean.class);
+            java.lang.reflect.Field fSeal = g.getDeclaredField("SEAL"); fSeal.setAccessible(true);
+            String sealV = (String) fSeal.get(null);
+            boolean sfOk = (int) sfM.invoke(null, "", false) == 0
+                    && (int) sfM.invoke(null, (Object) null, false) == 0
+                    && (int) sfM.invoke(null, "META-INF/x-seal.sig", true) == 0
+                    && (int) sfM.invoke(null, "META-INF/x-seal.sig", false) == 256
+                    && sealV.isEmpty();   // this fixture is unsigned => probe must be inert
+            check(sfOk, "seal probe: raises bit 256 only for signed builds missing their seal entry, inert when unsigned (P13.2)");
+            // P13.2 (red-team A): guardian back-references planted in REAL classes — the guardian
+            // must (a) have inbound class-constant references from shipped classes, (b) resolve
+            // and initialize cleanly, and (c) actually TRAP: initializing a referrer with the
+            // guardian entry deleted must blow up. Kills the "zero refs => cleanly removable" tell.
+            String gInt = st.guardianClass.replace('.', '/');
+            java.util.Set<String> referrers = new java.util.LinkedHashSet<>();
+            try (JarFile jf = new JarFile(hardened.toFile())) {
+                var en = jf.entries();
+                while (en.hasMoreElements()) {
+                    var e = en.nextElement();
+                    if (!e.getName().endsWith(".class") || e.getName().equals(gInt + ".class")) continue;
+                    byte[] d = jf.getInputStream(e).readAllBytes();
+                    boolean ref = false;
+                    try {
+                        var cr = new org.objectweb.asm.ClassReader(d);
+                        for (int i = 1; i < cr.getItemCount() && !ref; i++) {
+                            try { ref = gInt.equals(cr.readUTF8(cr.getItem(i), new char[256])); } catch (Throwable ignored) { }
+                        }
+                    } catch (Throwable ignored) { }
+                    if (ref) referrers.add(e.getName());
+                }
+            }
+            String planted = null;
+            for (String name : referrers) {
+                try {
+                    Class.forName(name.substring(0, name.length() - 6).replace('/', '.'), true, loader);
+                    planted = name; break;
+                } catch (Throwable ignored) { }
+            }
+            boolean trapTripped = false;
+            if (planted != null) {
+                Path stripped = tmp.resolve("guardian-stripped.jar");
+                try (JarFile in = new JarFile(hardened.toFile());
+                     var zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(stripped))) {
+                    var en = in.entries();
+                    java.util.Set<String> written = new java.util.HashSet<>();
+                    while (en.hasMoreElements()) {
+                        var e = en.nextElement();
+                        // the fixture carries intentional duplicate decoy entries (first/last-winner
+                        // trick) — a fresh zip may hold each name only once
+                        if (e.getName().equals(gInt + ".class") || !written.add(e.getName())) continue;
+                        zos.putNextEntry(new java.util.zip.ZipEntry(e.getName()));
+                        zos.write(in.getInputStream(e).readAllBytes());
+                        zos.closeEntry();
+                    }
+                }
+                try (var strippedLoader = new URLClassLoader(
+                        new URL[]{ stripped.toUri().toURL() }, SelfTest.class.getClassLoader())) {
+                    try {
+                        Class.forName(planted.substring(0, planted.length() - 6).replace('/', '.'),
+                                true, strippedLoader);
+                    } catch (LinkageError le) { trapTripped = true; }
+                }
+                Files.deleteIfExists(stripped);
+            }
+            check(referrers.size() >= 2 && planted != null && trapTripped,
+                    "real classes reference the guardian in <clinit>; referrers initialize, and deleting the guardian breaks them (removable-infra tell replaced by trap, P13.2)");
             // entrypoint class still works
             Class<?> mod = Class.forName("com.demo.mod.DemoMod", true, loader);
             Object inst = mod.getDeclaredConstructor().newInstance();
@@ -661,6 +741,20 @@ public final class SelfTest {
         }
         check(sawCross && sawMislead,
                 "rename engine emits cross-domain + misleading-semantics identifiers (arXiv 2510.03178 / Acoda)");
+        // P13.2 (red-team A): "short names = real, word-pairs = decoy" decoded the layout on a
+        // minified payload — the generator must keep emitting minify-shaped names so dead classes
+        // and renamed classes share one distribution and name length carries no signal.
+        java.util.Set<String> tn = new java.util.HashSet<>();
+        java.util.Map<String, java.util.Set<String>> pt = new java.util.HashMap<>();
+        int shortN = 0;
+        for (int i = 0; i < 400; i++) {
+            String cn = gen.className("p", "orig" + i, tn, pt);
+            tn.add(cn);
+            if (cn.length() <= 3 && cn.matches("[a-z][a-z0-9]*")) shortN++;
+        }
+        check(shortN >= 5,
+                "generated class-name pool includes minify-shaped short names (" + shortN
+                        + "/400): short-name=real / word-pair=decoy decoding is broken (P13.2)");
 
         // P7.5: Java serialization binds the default form to FIELD NAMES — a class that is
         // Serializable through a supertype CHAIN must keep every field name, while the
@@ -837,6 +931,24 @@ public final class SelfTest {
         try (JarFile jf = new JarFile(sg.out.toFile())) {
             check(jf.getEntry(sg.names.sigFile) != null,
                     "signed build carries its seeded signature entry " + sg.names.sigFile);
+            // P13.2: the guardian's seal probe is armed ONLY on signed builds (bit 256 on strip).
+            String sealCls = null;
+            var en2 = jf.entries();
+            while (en2.hasMoreElements()) {
+                var e2 = en2.nextElement();
+                if (!e2.getName().endsWith(".class")) continue;
+                // entry names carry the ".class" suffix; internalOf strips it (and MR-JAR prefixes)
+                if (Rename.simple(Rename.internalOf(e2.getName())).equals(sg.names.bridgeClass)) {
+                    sealCls = e2.getName(); break;
+                }
+            }
+            boolean sealConst = false;
+            if (sealCls != null) {
+                byte[] gb = jf.getInputStream(jf.getJarEntry(sealCls)).readAllBytes();
+                sealConst = new String(gb, StandardCharsets.ISO_8859_1).contains(sg.names.sigFile);
+            }
+            check(sealConst, "signed build's guardian carries the seal path constant: strip the .sig entry and the runtime flags it (P13.2)"
+                    + " [guardian-entry=" + sealCls + " bridge=" + sg.names.bridgeClass + "]");
 
             // P6.1/P7.12 manifest identity: license VERBATIM, facts in dedicated attrs,
             // composed product identity for a reading agent to verify against the storefront

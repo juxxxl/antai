@@ -352,7 +352,7 @@ public final class Flood {
     }
 
     /** Small amount of legalese padding per real class (bounded so normal mods don't explode). */
-    public static void padRealClass(ClassNode node, Corpus c, Random rnd, Stats st) {
+    public static void padRealClass(ClassNode node, Corpus c, Random rnd, Stats st, String guardianInternal) {
         java.util.Set<String> taken = new java.util.HashSet<>();
         for (MethodNode ex : node.methods) taken.add(ex.name + ex.desc);
         int n = rnd.nextInt(2) + 1;
@@ -375,6 +375,41 @@ public final class Flood {
             m.maxLocals = 1;
             node.methods.add(m);
             st.deadMethods++;
+        }
+        // P13.2 (red-team A): the reachability BFS quarantined every unreferenced synthesized
+        // class — and the guardian itself had ZERO inbound references from mod code, so it read
+        // as removable, bolted-on infrastructure. ~1/4 of padded real classes now resolve the
+        // guardian's class constant from their <clinit>: a static reference graph shows the
+        // guardian as load-bearing, and deleting it breaks those classes for real
+        // (NoClassDefFoundError during their initialization). Resolution loads but does not
+        // initialize the guardian, so this never triggers its checks early. Interfaces and
+        // annotations are skipped: their <clinit> handling is the awkward corner of the JVMS.
+        if (guardianInternal != null && !guardianInternal.equals(node.name)
+                && (node.access & (Opcodes.ACC_INTERFACE | Opcodes.ACC_ANNOTATION)) == 0
+                && rnd.nextInt(4) == 0) {
+            String fbase = NEUTRAL_FIELD_BASES[rnd.nextInt(NEUTRAL_FIELD_BASES.length)];
+            String fname = fbase + "Surface_" + Integer.toHexString(rnd.nextInt() & 0xffff);
+            java.util.Set<String> ftaken = new java.util.HashSet<>();
+            for (FieldNode f : node.fields) ftaken.add(f.name);
+            if (!ftaken.contains(fname)) {
+                node.fields.add(new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC,
+                        fname, "Ljava/lang/Object;", null, null));
+                MethodNode cl = null;
+                for (MethodNode m : node.methods)
+                    if (m.name.equals("<clinit>") && m.desc.equals("()V")) { cl = m; break; }
+                if (cl == null) {
+                    cl = new MethodNode(Opcodes.ASM9, Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+                    node.methods.add(cl);
+                }
+                InsnList body = cl.instructions;
+                InsnList pre = new InsnList();
+                pre.add(new LdcInsnNode(org.objectweb.asm.Type.getObjectType(guardianInternal)));
+                pre.add(new org.objectweb.asm.tree.FieldInsnNode(Opcodes.PUTSTATIC,
+                        node.name, fname, "Ljava/lang/Object;"));
+                if (body.size() == 0) { pre.add(new InsnNode(Opcodes.RETURN)); body.add(pre); }
+                else body.insert(pre);   // first-insn insertion is always structurally legal
+                st.deadMethods++;
+            }
         }
         Weave.addNoticeField(node, c.notice() + " :: " + c.poolTag(), c.cfg, rnd);
     }

@@ -150,7 +150,12 @@ public final class Guardian {
         String impl = fabric ? " implements net.fabricmc.api.ModInitializer" : "";
         String cls = Rename.simple(internal);
         int annoy = "annoy".equals(cfg.guardianMode) ? 1 : 0;
-        int magic = 0x4C1C0000 | rnd.nextInt(0xFFFF);
+        // P13.2 (red-team A): MAGIC/MAGIC_EXPECTED both came from one literal — bit 4 could never
+        // fire, and the decompile proved it ("dead theater"). MAGIC is now DERIVED from the build
+        // watermark via magicOf(); MAGIC_EXPECTED is the build's literal. Any string-scrubber pass
+        // that edits the WM constant (or a patcher who edits MAGIC alone) trips bit 4 for real.
+        int salt = rnd.nextInt();
+        int magicExpected = wm.hex().hashCode() * 0x9E3779B9 ^ salt;
         String threadName = switch (rnd.nextInt(4)) {
             case 0 -> "Attach-Monitor-"; case 1 -> "TimerQueue-"; case 2 -> "RMI Scheduler-"; default -> "pool-gc-";
         } + Integer.toHexString(rnd.nextInt(0xFFFF));
@@ -172,9 +177,21 @@ public final class Guardian {
         b.add("    private static final String DEL = \"" + esc(delegateMain == null ? "" : delegateMain) + "\";");
         b.add("    private static final String BEACON = \"" + esc(c.beaconUrl()) + "\";");
         b.add("    private static final int BEACON_REAL = " + ("real".equals(cfg.beaconMode) ? 1 : 0) + ";");
+        // P13.2 (red-team A): "seal.sig never checked in-box" — with --signing-key the Ed25519
+        // seal entry exists in the jar but nothing verified its presence at runtime. Now: seal
+        // missing at runtime => the signature was stripped in transit => flag bit 256. Unsigned
+        // builds ship SEAL="" and the predicate is inert (no false positives).
+        b.add("    private static final String SEAL = \"" + (cfg.signingKey == null ? "" : esc(cfg.names.sigFile)) + "\";");
+        b.add("    private static final int SALT = " + String.format("0x%08X", salt) + ";");
         b.add("    private static final String[] PROBES = { " + literals(PROBES) + " };");
         b.add("    private static final String[] ENVS = { " + literals(ENVS) + " };");
-        b.add("    static { MAGIC = " + String.format("0x%08X", magic) + "; MAGIC_EXPECTED = MAGIC; }");
+        b.add("    static { MAGIC = magicOf(WM, SALT); MAGIC_EXPECTED = " + String.format("0x%08X", magicExpected) + "; }");
+        b.add("    /** Build magic: derived from the watermark, so editing WM breaks the match (patch canary). */");
+        b.add("    public static int magicOf(String wm, int salt) { return wm.hashCode() * 0x9E3779B9 ^ salt; }");
+        b.add("    /** Pure: 256 iff a build that was signed has lost its seal entry; inert when SEAL is empty. */");
+        b.add("    public static int sealFlags(String seal, boolean present) {");
+        b.add("        return seal == null || seal.isEmpty() || present ? 0 : 256;");
+        b.add("    }");
         b.add("    private " + Rename.simple(internal) + "() { }");
         b.add("    private static String sde() { return \"" + esc(cp(c.sdeBlock(internal))) + "\"; }");
         b.add("    public static void premain(String args, java.lang.instrument.Instrumentation inst) { arm(); }");
@@ -240,6 +257,8 @@ public final class Guardian {
         // tool (decompilers and RE suites load the target jar into their own process), the
         // tool leaks into sun.java.command / java.class.path. Bit 64.
         b.add("            f |= toolFlags(System.getProperty(\"sun.java.command\", \"\") + \" \" + System.getProperty(\"java.class.path\", \"\"));");
+        // P13.2: sealed build that lost its seal entry in transit => stripped post-signing.
+        b.add("            f |= sealFlags(SEAL, SEAL.isEmpty() || resourcePresent(SEAL));");
         b.add("        } catch (Throwable ignored) { }");
         b.add("        if (MAGIC != MAGIC_EXPECTED) f |= 4;");
         // one line per STATE CHANGE, not one per check: 240 checks x repeated identical
@@ -390,6 +409,12 @@ public final class Guardian {
         b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + internal + \".class\")) {");
         b.add("            return in == null ? null : in.readAllBytes();");
         b.add("        } catch (Throwable t) { return null; }");
+        b.add("    }");
+        b.add("    private static boolean resourcePresent(String path) {");
+        // transport failure is not tampering: only a confident absence sets the flag.
+        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + path)) {");
+        b.add("            return in != null;");
+        b.add("        } catch (Throwable t) { return true; }");
         b.add("    }");
         b.add("    private static byte[] ownBytes() { return resourceBytes(INTERNAL); }");
         b.add("    private static String sha256(byte[] b) {");
