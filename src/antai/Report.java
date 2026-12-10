@@ -44,7 +44,9 @@ public final class Report {
         r.append("  runtime guardian : ").append(st.guardianClass == null ? "none" : st.guardianClass)
          .append("   gate=").append(cfg.names.gateClass)
          .append("   fabric=").append(st.isFabric)
-         .append("   signed-stripped=").append(st.signedStripped).append('\n');
+         .append("   signed-stripped=").append(st.signedStripped)
+         .append(st.coverageEntries > 0 ? "   coverage=" + st.coverageEntries + " real-class digests sealed" : "")
+         .append("   beacon=").append(cfg.beaconMode).append('\n');
         r.append("  size             : ").append(st.bytesIn).append(" -> ").append(st.bytesOut).append(" bytes\n");
         r.append("  agent cost       : ~").append(tok).append(" tokens for a full-text ingestion of the readable view\n");
         r.append("  time             : ").append((System.currentTimeMillis() - t0)).append(" ms\n");

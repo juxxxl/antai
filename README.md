@@ -28,7 +28,7 @@ cracking expensive, noisy, traceable, and hostile to read.
 | Watermark | Per-build fingerprint bound to your secret: an 8-byte id derived from seed and recipient (`--watermark long`, default) or the legacy 4-byte shape (`--watermark sha`). Recoverable from several channels; a key-bound check makes it forge-proof for anyone without the secret. |
 | Recipient binding | `--recipient cust-42` folds the customer into the watermark bits and stamps a secret-bound `rcpt=` tag, so a leaked build is attributable to a specific sale without naming them in plaintext. |
 | Build signatures | `--signing-key` (Ed25519 PKCS#8 PEM) signs the final `MANIFEST.MF` and embeds the derived **public** key plus signature in the jar. `antai verify <jar>` answers: authentic / edited / forged / unsigned. Customers never need the private key. |
-| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), thread-scans for dynamic attach / JDWP / Frida, flags RE-harness launch commands and classpaths (the jar being loaded *into* cfr/vineflower/recaf/Bytecode-Viewer/jadx and friends), self-checksums its own class against a manifest-sealed SHA-256 digest, and never crashes the host. |
+| Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), thread-scans for dynamic attach / JDWP / Frida, flags RE-harness launch commands and classpaths (the jar being loaded *into* cfr/vineflower/recaf/Bytecode-Viewer/jadx and friends), self-checksums its own class against a manifest-sealed SHA-256 digest **plus coverage digests over 16 sampled real classes** (staggered hashing at runtime — editing any payload class, or the guardian's own seal, trips the flag), and never crashes the host. With `--beacon-mode real` the detection line is backed by a genuine one-shot GET to your endpoint. |
 
 Everything user-visible is seeded from `--seed`: notice filenames, manifest
 attribute names, decoy packages, log tags. Two builds with different seeds
@@ -72,8 +72,10 @@ quiet|off` drops it entirely (see Directive modes).
 
 1. **Attribution / detection.** The per-build, secret-bound watermark and recipient
    tag tie any leaked copy to a sale. The guardian detects RE tooling, AI-agent
-   environments, instrumentation agents and edits to itself, and logs/beacons a
-   build id. This is enforcement lead-generation, not prevention.
+   environments, instrumentation agents, edits to itself *and* edits to sampled
+   payload classes (coverage digests), and logs/beacons a build id — optionally
+   for real (`--beacon-mode real`). This is enforcement lead-generation, not
+   prevention.
 2. **Token cost.** Flood + slop make a full decompile expensive in context and
    credits, per pass. The slop rides in class constant pools, so it survives
    rezipping (the zip-comment channel does not).
@@ -227,6 +229,10 @@ keys or flags are a hard error (exit 2); nothing is silently ignored.
 --zip-tricks on|off    duplicate decoy entries, timestamps, extra-field padding
 --source-file poison|keep   rewrite SourceFile to fake private-repo paths
 --beacon <url>         honeytoken telemetry URL template ({WM} placeholder)
+--beacon-mode bluff|real|off
+                       bluff: stderr claims telemetry only (default); real: the guardian
+                       actually GETs the beacon URL (build id + detection flags) on
+                       detection; off: no telemetry claims anywhere
 --no-manifest          leave MANIFEST.MF untouched (implies guardian off)
 --no-fabric            leave fabric.mod.json untouched
 --max-entries <n>      cap total output zip entries incl. generated (0 = unlimited)

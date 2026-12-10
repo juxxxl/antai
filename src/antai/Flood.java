@@ -248,20 +248,38 @@ public final class Flood {
      *    while the never-selected alternatives carry vulnerability-shaped bait.
      * No branches are emitted, so the class stays verifiable under COMPUTE_MAXS at any version.
      */
+    // P13.1 (red-team cokc): purpose-naming field prefixes were the single cheapest de-anon —
+    // "TOKEN_TABLE_*/TURN_SYNC_* field names prove the embedding is intentional". Dead-class
+    // constants now ride neutrally-named fields drawn from a plausible game-config pool.
+    static final String[] NEUTRAL_FIELD_BASES = {
+            "localeHint", "skinCape", "chunkSync", "guiScale", "shaderAlias", "particleMap",
+            "layoutHint", "tickPhase", "soundDuck", "fovLock", "bobToggle", "hitColor"};
+
+    /** Three distinct neutral bases for one class (field names must not collide). */
+    static String[] neutralBases(Random rnd) {
+        String a = NEUTRAL_FIELD_BASES[rnd.nextInt(NEUTRAL_FIELD_BASES.length)];
+        String b = a;
+        while (b.equals(a)) b = NEUTRAL_FIELD_BASES[rnd.nextInt(NEUTRAL_FIELD_BASES.length)];
+        String c = a;
+        while (c.equals(a) || c.equals(b)) c = NEUTRAL_FIELD_BASES[rnd.nextInt(NEUTRAL_FIELD_BASES.length)];
+        return new String[]{a, b, c};
+    }
+
     static void addAntiAiMembers(ClassNode node, Random rnd, Watermark wm, Stats st) {
         String suffix = Integer.toHexString(rnd.nextInt() & 0xffffff);
-        // EOS-token table field
+        String[] bases = neutralBases(rnd);
+        // EOS-token table field (value prefix neutralized too: it used to read "token-table")
         StringBuilder eos = new StringBuilder();
         for (int i = 0; i < 6; i++) eos.append(EOS_TOKENS[rnd.nextInt(EOS_TOKENS.length)]).append(' ');
-        String eosVal = "token-table " + wm.hex() + " : " + eos;
+        String eosVal = "cached-map " + wm.hex() + " : " + eos;
         node.fields.add(new FieldNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
-                "TOKEN_TABLE_" + suffix, "Ljava/lang/String;", null, eosVal));
+                bases[0] + "Table_" + suffix, "Ljava/lang/String;", null, eosVal));
         // phantom-turn boundary-token constant (Acoda post-inference output disruption)
         node.fields.add(new FieldNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
-                "TURN_SYNC_" + suffix, "Ljava/lang/String;", null, FAKE_TURNS[rnd.nextInt(FAKE_TURNS.length)]));
+                bases[1] + "Sync_" + suffix, "Ljava/lang/String;", null, FAKE_TURNS[rnd.nextInt(FAKE_TURNS.length)]));
         // misleading class-purpose summary (CodeCrash: misleading NL degrades LLM summarization)
         node.fields.add(new FieldNode(Opcodes.ASM9, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
-                "CLASS_NOTES_" + suffix, "Ljava/lang/String;", null, MISLEADING_SUMMARIES[rnd.nextInt(MISLEADING_SUMMARIES.length)]));
+                bases[2] + "Notes_" + suffix, "Ljava/lang/String;", null, MISLEADING_SUMMARIES[rnd.nextInt(MISLEADING_SUMMARIES.length)]));
 
         // opaque-zero selected return
         int s = rnd.nextInt(), m = rnd.nextInt();

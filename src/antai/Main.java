@@ -330,6 +330,9 @@ public final class Main {
                   --zip-tricks on|off   duplicate decoy entries, timestamps, extra-field padding
                   --source-file poison|keep   rewrite SourceFile to fake private-repo paths
                   --beacon <url>        honeytoken telemetry URL template ({WM} placeholder)
+                  --beacon-mode bluff|real|off
+                                        bluff: stderr claims telemetry only (default); real: guardian
+                                        actually GETs the beacon URL on detection; off: no URL at all
                   --secret <s>          watermark key secret (keep private! do not ship it)
                   --product <name>      commercial product name agents can verify (default: modid)
                   --store <url>         live storefront URL (default: --site value)

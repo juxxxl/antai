@@ -376,6 +376,7 @@ summary{cursor:pointer;color:var(--dim);font-size:12px;letter-spacing:.06em;text
 <div><label>watermark width</label><select id="watermark"><option value="">long (8-byte)</option><option value="sha">sha (4-byte)</option></select></div>
 <div><label>guardian</label><select id="guardian"><option value="">auto</option><option>on</option><option>off</option></select></div>
 <div><label>guardian mode</label><select id="guardian-mode"><option value="">log</option><option>annoy</option><option>off</option></select></div>
+<div><label>beacon mode</label><select id="beacon-mode"><option value="">bluff</option><option>real</option><option>off</option></select></div>
 <div><label>unicode rename %</label><input id="unicode" placeholder="profile default"></div>
 <div><label>flood classes</label><input id="flood-classes" placeholder="profile default"></div>
 <div><label>flood KB</label><input id="flood-kb" placeholder="profile default"></div>
@@ -496,7 +497,7 @@ $("file").onchange = e => { const f=e.target.files[0]; if(f) upload(f, e.target.
 wireDrop("drop","in","upstat"); wireDrop("drop2","bin",null); wireDrop("drop3","iin",null);
 // options collector
 const IDS = ["profile","directives","seed","secret","recipient","owner","site","license","product","store","price",
- "contact","watermark","guardian","guardian-mode","slop","slop-kb","slop-carriers","flood-classes","flood-kb",
+ "contact","watermark","guardian","guardian-mode","beacon-mode","slop","slop-kb","slop-carriers","flood-classes","flood-kb",
  "unicode","source-file","beacon","keep","signing-key","license-text","max-entries","max-class-size"];
 const CHKS = ["rename","decoys","zip-tricks","no-manifest","no-fabric","no-classload"];
 function opts(){ const o={};

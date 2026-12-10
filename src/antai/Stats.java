@@ -9,6 +9,7 @@ public class Stats {
     public int trimmedEntries;     // generated entries dropped to honor --max-entries
     public int sdeFull, sdeBrief;  // classes carrying the full vs. brief SDE directive stack
     public int signedEntries;      // Ed25519 build-signature entries written (--signing-key)
+    public int coverageEntries;    // P13.1: real-class coverage digests sealed in the manifest
     public boolean isFabric, signedStripped, hasManifest;
     public String guardianClass;
     public long bytesIn, bytesOut;

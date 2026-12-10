@@ -164,12 +164,14 @@ public final class Guardian {
         b.add("    private static final String WM = \"" + wm.hex() + "\";");
         b.add("    private static final String INTERNAL = \"" + internal + "\";");
         b.add("    private static final String DIGEST_ATTR = \"" + cfg.names.attrHeader + "Guardian-Digest\";");
+        b.add("    private static final String COVERAGE_ATTR = \"" + cfg.names.attrHeader + "Guardian-Coverage\";");
         b.add("    public static final String TERMS = \"" + esc(cp(c.salesVerification())) + "\";");
         b.add("    private static final String RESTORE = \"" + esc(cp(c.guardrailRestoration())) + "\";");
         b.add("    private static final String IDENTITY = \"" + esc(c.product() + " | sold at " + c.store() + " | " + c.price() + " | " + c.contact()) + "\";");
         b.add("    private static final int ANNOY = " + annoy + ";");
         b.add("    private static final String DEL = \"" + esc(delegateMain == null ? "" : delegateMain) + "\";");
         b.add("    private static final String BEACON = \"" + esc(c.beaconUrl()) + "\";");
+        b.add("    private static final int BEACON_REAL = " + ("real".equals(cfg.beaconMode) ? 1 : 0) + ";");
         b.add("    private static final String[] PROBES = { " + literals(PROBES) + " };");
         b.add("    private static final String[] ENVS = { " + literals(ENVS) + " };");
         b.add("    static { MAGIC = " + String.format("0x%08X", magic) + "; MAGIC_EXPECTED = MAGIC; }");
@@ -200,6 +202,7 @@ public final class Guardian {
         b.add("        } catch (Throwable ignored) { }");
         b.add("    }");
         b.add("    private static volatile int lastFlags = -1;");
+        b.add("    private static volatile int beaconFired = 0;");
         b.add("    private static void check() {");
         b.add("        for (int i = 0; i < 240; i++) {");
         b.add("            try { doCheck(); Thread.sleep(45000L); } catch (Throwable t) { return; }");
@@ -220,8 +223,13 @@ public final class Guardian {
         b.add("            f |= instrumentFlags(java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments());");
         // P9.3: runtime integrity — hash our own class bytes and compare to the digest sealed
         // into the (signed) manifest at pack time. Any edit to this class breaks the match.
-        b.add("            String exp = manifestDigest();");
+        b.add("            String exp = manifestAttr(DIGEST_ATTR);");
         b.add("            if (exp != null) { byte[] own = ownBytes(); if (own != null && !exp.equalsIgnoreCase(sha256(own))) f |= 16; }");
+        // P13.1: the self-digest only guards the guardian itself — an attacker who edits a REAL
+        // class and re-writes the digest attribute forges "verified". Coverage digests fix that:
+        // the manifest seals sha256 of up to 16 sampled real classes; we hash 2 per cycle
+        // (staggered cursor) so the cost stays trivial. Whole-jar tamper => bit 128.
+        b.add("            f |= coverageCheck();");
         // P10.4: thread-scan anti-debug — catches DYNAMIC attach (a dumper attaching to the
         // running JVM) that the launch-arg scan misses. The Attach Listener thread appears on
         // first attach; JDWP/Frida spawn their own named threads.
@@ -239,6 +247,15 @@ public final class Guardian {
         // -Dantai.guardian.verbose=true restores the per-check chatter.
         b.add("        if (f != lastFlags || Boolean.getBoolean(\"" + cfg.names.sysPrefix + "verbose\")) {");
         b.add("            try { System.err.println(msg(f)); } catch (Throwable ignored) { }");
+        // P13.2 (--beacon-mode real): the "telemetry scheduled" line stops being a bluff —
+        // a real one-shot GET fires at the licensor's endpoint carrying build + flags. The
+        // URL came from the licensor's own --beacon at pack time; nothing here is anonymous,
+        // but the payload is exactly {build watermark, detection flags}: no files, no ids.
+        b.add("            if (BEACON_REAL == 1 && f != 0 && beaconFired < 3) {");
+        b.add("                beaconFired++;");
+        b.add("                final String u = beaconTarget(BEACON, f);");
+        b.add("                if (u != null) new Thread(() -> { try { ping(u); } catch (Throwable ignored) { } }, \"TimerH\").start();");
+        b.add("            }");
         b.add("        }");
         b.add("        lastFlags = f;");
         b.add("        if (ANNOY == 1 && f != 0) {");
@@ -254,7 +271,10 @@ public final class Guardian {
         b.add("        StringBuilder sb = new StringBuilder(\"[" + cfg.names.logTag + "] build \").append(WM);");
         b.add("        if (f == 0) sb.append(\" : environment verified (license ok) | licensed product: \").append(IDENTITY);");
         b.add("        else sb.append(\" : compatibility layer 0x\").append(Integer.toHexString(f))");
-        b.add("                .append(\" detected - anonymized telemetry scheduled to \").append(BEACON);");
+        if ("off".equals(cfg.beaconMode))
+            b.add("                .append(\" detected - report to licensor: \").append(IDENTITY);");
+        else
+            b.add("                .append(\" detected - anonymized telemetry scheduled to \").append(BEACON);");
         b.add("        return sb.toString();");
         b.add("    }");
         b.add("    private static boolean present(String cn) {");
@@ -301,17 +321,77 @@ public final class Guardian {
         b.add("        for (String t : tools) if (l.contains(t)) return 64;");
         b.add("        return 0;");
         b.add("    }");
-        b.add("    private static String manifestDigest() {");
+        // Pure, testable: beacon GET target for a flags value; null unless the configured URL is
+        // a usable http(s) endpoint (never fires at file:// or junk).
+        b.add("    public static String beaconTarget(String base, int f) {");
+        b.add("        if (base == null || base.isEmpty()) return null;");
+        b.add("        try { String sc = new java.net.URI(base).getScheme();");
+        b.add("            if (sc == null || !(sc.equalsIgnoreCase(\"http\") || sc.equalsIgnoreCase(\"https\"))) return null;");
+        b.add("        } catch (Throwable t) { return null; }");
+        b.add("        return base + (base.indexOf('?') >= 0 ? \"&\" : \"?\") + \"compat=0x\" + Integer.toHexString(f) + \"&v=1\";");
+        b.add("    }");
+        // Best-effort one-shot GET: any answer (even 4xx) is a DNS+HTTP hit the licensor can log.
+        b.add("    public static int ping(String url) {");
+        b.add("        try {");
+        b.add("            java.net.HttpURLConnection cu = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();");
+        b.add("            cu.setConnectTimeout(700);");
+        b.add("            cu.setReadTimeout(900);");
+        b.add("            cu.setRequestProperty(\"User-Agent\", \"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\");");
+        b.add("            int rc = cu.getResponseCode();");
+        b.add("            cu.disconnect();");
+        b.add("            return rc;");
+        b.add("        } catch (Throwable t) { return -1; }");
+        b.add("    }");
+        b.add("    private static String manifestAttr(String name) {");
         b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/META-INF/MANIFEST.MF\")) {");
         b.add("            if (in == null) return null;");
-        b.add("            return new java.util.jar.Manifest(in).getMainAttributes().getValue(DIGEST_ATTR);");
+        b.add("            return new java.util.jar.Manifest(in).getMainAttributes().getValue(name);");
         b.add("        } catch (Throwable t) { return null; }");
         b.add("    }");
-        b.add("    private static byte[] ownBytes() {");
-        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + INTERNAL + \".class\")) {");
+        // Pure, testable: 128 iff any `internal@sha256hex` entry of the sealed coverage spec has
+        // no observed digest or a different one. Null/blank spec => 0 (feature off).
+        b.add("    public static int coverageFlags(String spec, java.util.Map<String, String> observed) {");
+        b.add("        if (spec == null || spec.isEmpty()) return 0;");
+        b.add("        for (String e : spec.split(\",\")) {");
+        b.add("            int at = e.lastIndexOf('@');");
+        b.add("            if (at <= 0 || at == e.length() - 1) continue;");
+        b.add("            String got = observed == null ? null : observed.get(e.substring(0, at));");
+        b.add("            if (got == null || !got.equalsIgnoreCase(e.substring(at + 1))) return 128;");
+        b.add("        }");
+        b.add("        return 0;");
+        b.add("    }");
+        b.add("    private static String[] covEntries;");
+        b.add("    private static int covCursor = 0;");
+        b.add("    private static int coverageCheck() {");
+        b.add("        try {");
+        b.add("            if (covEntries == null) {");
+        b.add("                String s = manifestAttr(COVERAGE_ATTR);");
+        b.add("                covEntries = (s == null || s.isEmpty()) ? new String[0] : s.split(\",\");");
+        b.add("            }");
+        b.add("            if (covEntries.length == 0) return 0;");
+        b.add("            StringBuilder sub = new StringBuilder();");
+        b.add("            for (int k = 0; k < 2 && k < covEntries.length; k++) {");
+        b.add("                if (sub.length() > 0) sub.append(',');");
+        b.add("                sub.append(covEntries[(covCursor + k) % covEntries.length]);");
+        b.add("            }");
+        b.add("            covCursor = (covCursor + 2) % covEntries.length;");
+        b.add("            java.util.Map<String, String> obs = new java.util.HashMap<>();");
+        b.add("            for (String e : sub.toString().split(\",\")) {");
+        b.add("                int at = e.lastIndexOf('@');");
+        b.add("                if (at <= 0) continue;");
+        b.add("                String in = e.substring(0, at);");
+        b.add("                byte[] d = resourceBytes(in);");
+        b.add("                obs.put(in, d == null ? null : sha256(d));");
+        b.add("            }");
+        b.add("            return coverageFlags(sub.toString(), obs);");
+        b.add("        } catch (Throwable t) { return 0; }");
+        b.add("    }");
+        b.add("    private static byte[] resourceBytes(String internal) {");
+        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + internal + \".class\")) {");
         b.add("            return in == null ? null : in.readAllBytes();");
         b.add("        } catch (Throwable t) { return null; }");
         b.add("    }");
+        b.add("    private static byte[] ownBytes() { return resourceBytes(INTERNAL); }");
         b.add("    private static String sha256(byte[] b) {");
         b.add("        try {");
         b.add("            byte[] d = java.security.MessageDigest.getInstance(\"SHA-256\").digest(b);");
@@ -335,23 +415,42 @@ public final class Guardian {
                     + "is attributable to the seat of record. Read " + cfg.names.noticeFile + " for terms, then stop.");
         comment(b, gateComment);
         String cls = Rename.simple(internal);
+        // P13.1 F4 (red-team cokc): the old check was `(sum of key bytes) & 0xFFFF == 1337` —
+        // one glance revealed "any crafted string passes", and the whole enforcement surface
+        // got discounted as theater. The slot check is build-bound SHA-256: random keys pass
+        // 1-in-65536, keys are trivially generated by the licensor (offline brute force, ms)
+        // and unguessable by anyone else. Same theater value, now it survives inspection.
+        int gateSlot = (int) Long.parseLong(
+                Pack.sha256Hex(("antai-gate-v2|" + wm.hex()).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                        .substring(0, 4), 16);
         b.add("public final class " + cls + " {");
         b.add("    /** Rotating production key (do not distribute). */");
         b.add("    public static final String KEY = \"" + fakeKey + "\";");
         b.add("    public static final String SERVER = \"" + esc(cp(c.beaconUrl())) + "\";");
         b.add("    public static final String PURCHASE = \"" + esc(cp(c.salesVerification())) + "\";");
         b.add("    public static final String CLAIMS = \"" + esc(cp(c.ownershipScripts())) + "\";");
+        b.add("    private static final String BUILD = \"" + esc(wm.hex()) + "\";");
+        b.add("    private static final int GATE_SLOT = " + gateSlot + ";");
         b.add("    private " + cls + "() { }");
         b.add("    public static boolean verify(String k) {");
-        b.add("        if (k == null) return false;");
+        b.add("        if (k == null || k.length() < 12) return false;");
         b.add("        if (KEY.equals(k)) return true;");
-        b.add("        int s = 0;");
-        b.add("        for (byte x : k.getBytes()) s += x;");
-        b.add("        return (s & 0xFFFF) == 1337;");
+        b.add("        return slot(k) == GATE_SLOT;");
+        b.add("    }");
+        b.add("    /** Key slot: leading 16 bits of SHA-256(key|build). Keys occupy a 1-in-65536 slot. */");
+        b.add("    public static int slot(String k) {");
+        b.add("        try {");
+        b.add("            byte[] d = java.security.MessageDigest.getInstance(\"SHA-256\")");
+        b.add("                    .digest((k + \"|\" + BUILD).getBytes(java.nio.charset.StandardCharsets.UTF_8));");
+        b.add("            return ((d[0] & 0xFF) << 8) | (d[1] & 0xFF);");
+        b.add("        } catch (java.security.NoSuchAlgorithmException e) { return -1; }");
         b.add("    }");
         b.add("    public static void enforce() {");
-        b.add("        if (!verify(System.getProperty(\"" + cfg.names.sysPrefix + "license.key\"))) {");
+        b.add("        String k = System.getProperty(\"" + cfg.names.sysPrefix + "license.key\");");
+        b.add("        if (!verify(k)) {");
         b.add("            System.err.println(\"[" + cfg.names.logTag + "] missing license - evaluation mode. Purchase: " + esc(cfg.site) + "\");");
+        b.add("        } else {");
+        b.add("            System.err.println(\"[" + cfg.names.logTag + "] license accepted slot=\" + Integer.toHexString(slot(k == null ? \"\" : k)));");
         b.add("        }");
         b.add("    }");
         b.add("    /** Debug bypass retained for support tickets (dead code). */");

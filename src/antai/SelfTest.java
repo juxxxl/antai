@@ -405,7 +405,12 @@ public final class SelfTest {
                 ClassNode cn3 = new ClassNode();
                 try { new ClassReader(jf.getInputStream(ze).readAllBytes()).accept(cn3, 0); }
                 catch (Exception ex) { continue; }
-                boolean isDead = cn3.fields != null && cn3.fields.stream().anyMatch(f -> f.name.startsWith("TOKEN_TABLE_"));
+                boolean isDead = cn3.fields != null && cn3.fields.stream().anyMatch(f -> {
+                    for (String base : Flood.NEUTRAL_FIELD_BASES)
+                        if (f.name.startsWith(base + "Table_") || f.name.startsWith(base + "Sync_")
+                                || f.name.startsWith(base + "Notes_")) return true;
+                    return false;
+                });
                 if (!isDead) continue;
                 deadScanned++;
                 if (cn3.outerClass != null && cn3.outerClass.startsWith("net/modkit/")
@@ -422,6 +427,13 @@ public final class SelfTest {
         }
         check(deadScanned > 0 && sawPhantomNesting && sawGhostLocal && sawScrambledLines,
                 "dead classes carry phantom nesting + ghost locals + scrambled line tables (JVM-inert, decompiler-hostile, P12.2)");
+        // P13.1: the adversarial fields must be neutrally named — purpose prefixes ("TOKEN_TABLE_")
+        // were de-anon'd by a red-team agent in one grep (cokc: "field names prove the embedding").
+        boolean sawNeutral = deadScanned > 0;
+        boolean noSelfNaming = !rawS.contains("TOKEN_TABLE") && !rawS.contains("TURN_SYNC")
+                && !rawS.contains("CLASS_NOTES") && !rawS.contains("token-table");
+        check(sawNeutral && noSelfNaming,
+                "anti-AI constants ride neutral game-config field names, no purpose-revealing prefixes (P13.1)");
 
         // ---- 4. guardian runs ----
         if (st.guardianClass != null) {
@@ -485,6 +497,79 @@ public final class SelfTest {
             String claims = (String) gt.getField("CLAIMS").get(null);
             check(purchase.contains("shop.juxxl.dev") && claims.contains("OWNERSHIP-CLAIM RESPONSE TABLE"),
                     "honeypot gate quotes storefront + ownership rebuttals (cracker's screenshot becomes our ad)");
+            // P13.1 F2: --beacon-mode real. beaconTarget is the pure URL builder (http(s) only,
+            // flags appended); ping is the real one-shot GET. Prove both against a loopback server.
+            var btM = g.getMethod("beaconTarget", String.class, int.class);
+            String tQ = (String) btM.invoke(null, "https://lic.example/v1/t?build=ABC", 0x12);
+            String tP = (String) btM.invoke(null, "https://lic.example/v1/t", 1);
+            String tNull = (String) btM.invoke(null, (Object) null, 0);
+            String tFile = (String) btM.invoke(null, "file:///etc/passwd", 0);
+            boolean shapeOk = "https://lic.example/v1/t?build=ABC&compat=0x12&v=1".equals(tQ)
+                    && "https://lic.example/v1/t?compat=0x1&v=1".equals(tP)
+                    && tNull == null && tFile == null;
+            final int[] hits = {0};
+            var srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            srv.createContext("/v1/t", ex -> { hits[0]++; ex.sendResponseHeaders(204, -1); ex.close(); });
+            srv.start();
+            int pingRc;
+            try {
+                String local = "http://127.0.0.1:" + srv.getAddress().getPort() + "/v1/t?build=X";
+                pingRc = (int) g.getMethod("ping", String.class)
+                        .invoke(null, (String) btM.invoke(null, local, 8));
+            } finally { srv.stop(0); }
+            check(shapeOk && hits[0] == 1 && pingRc == 204,
+                    "real beacon mode: GET target built only for http(s), ping() actually hits the licensor endpoint (P13.1)");
+            // P13.1 F3: coverage digests — the manifest seals SHA-256 of sampled REAL classes
+            // (not just the guardian), checked staggered at runtime (bit 128).
+            int covSeen = 0; boolean covMatches = true, covAvoidsGuard = true;
+            try (JarFile jf = new JarFile(hardened.toFile())) {
+                String cov = jf.getManifest().getMainAttributes()
+                        .getValue(cfg.names.attrHeader + "Guardian-Coverage");
+                StringBuilder spec = new StringBuilder();
+                java.util.Map<String, String> obs = new java.util.HashMap<>();
+                if (cov != null) for (String e : cov.split(",")) {
+                    int at = e.lastIndexOf('@');
+                    String in = e.substring(0, at);
+                    covSeen++;
+                    if (in.equals(st.guardianClass.replace('.', '/'))
+                            || in.endsWith(cfg.names.gateClass)) covAvoidsGuard = false;
+                    var en = jf.getEntry(in + ".class");
+                    if (en == null) { covMatches = false; continue; }
+                    String got = Pack.sha256Hex(jf.getInputStream(en).readAllBytes());
+                    if (!got.equalsIgnoreCase(e.substring(at + 1))) covMatches = false;
+                    if (covSeen <= 2) {   // subset the runtime would hash in one cycle
+                        if (spec.length() > 0) spec.append(',');
+                        spec.append(e);
+                        obs.put(in, got);
+                    }
+                }
+                var cfM = g.getMethod("coverageFlags", String.class, java.util.Map.class);
+                int okBit = (int) cfM.invoke(null, spec.toString(), obs);
+                java.util.Map<String, String> bad = new java.util.HashMap<>(obs);
+                String firstKey = obs.keySet().iterator().next();
+                bad.put(firstKey, "00".repeat(32));
+                int badBit = (int) cfM.invoke(null, spec.toString(), bad);
+                java.util.Map<String, String> missing = new java.util.HashMap<>();
+                int missBit = (int) cfM.invoke(null, spec.toString(), missing);
+                int offBit = (int) cfM.invoke(null, (Object) null, (Object) null);
+                check(covSeen >= 2 && covSeen <= 16 && covMatches && covAvoidsGuard
+                                && okBit == 0 && badBit == 128 && missBit == 128 && offBit == 0,
+                        "guardian coverage seals 2-16 real-class digests; mismatch/absence raises bit 128, guardian/gate excluded (P13.1)");
+            }
+            // P13.1 F4: decoy gate is build-bound SHA-256 slot, not a byte-sum joke —
+            // KEY passes, junk fails, and a valid key exists for a patient (1-in-65536) searcher.
+            var verM = gt.getMethod("verify", String.class);
+            boolean keyOk = (boolean) verM.invoke(null, gt.getField("KEY").get(null));
+            boolean shortNo = !(boolean) verM.invoke(null, "short");
+            boolean junkNo = !(boolean) verM.invoke(null, "K-0011223344556677-PROD");
+            var slotM = gt.getMethod("slot", String.class);
+            int slotOfKey = (int) slotM.invoke(null, gt.getField("KEY").get(null));
+            boolean found = false;
+            for (int i = 0; i < 800_000 && !found; i++)
+                found = (boolean) verM.invoke(null, "K-" + String.format("%08x", i) + "-PROD");
+            check(keyOk && shortNo && junkNo && slotOfKey >= 0 && slotOfKey < 65536 && found,
+                    "decoy gate verifies KEY + a real 1-in-65536 SHA-256 slot key, rejects junk (licensor-keygenable, not free-for-all, P13.1)");
             // entrypoint class still works
             Class<?> mod = Class.forName("com.demo.mod.DemoMod", true, loader);
             Object inst = mod.getDeclaredConstructor().newInstance();

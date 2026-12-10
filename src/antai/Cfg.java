@@ -50,6 +50,7 @@ public class Cfg {
     public boolean zipTricks = true;
     public String sourceFile = "poison"; // poison | keep
     public String beacon = null;         // URL template; must contain {WM} so sinks can attribute builds
+    public String beaconMode = "bluff";  // bluff: claim telemetry only; real: actually GET it on detection
     public String secret = DEFAULT_SECRET;
     // ---- commercial identity (so a reading agent can "verify" this is an actively sold product) ----
     public String product = null;   // null -> derived from modid/owner
@@ -152,6 +153,9 @@ public class Cfg {
         if (guardian.equals("off") && isExplicit("guardian") && noManifest)
             Log.warn("--no-manifest wins: guardian needs a manifest hook, staying off");
         switch (guardian) { case "auto", "on", "off" -> { } default -> throw new IllegalArgumentException("--guardian expects auto|on|off"); }
+        switch (beaconMode) { case "bluff", "real", "off" -> { } default -> throw new IllegalArgumentException("--beacon-mode expects bluff|real|off"); }
+        if ("real".equals(beaconMode) && "off".equals(guardian))
+            throw new IllegalArgumentException("--beacon-mode real requires a guardian (--guardian auto|on)");
         switch (guardianMode) { case "log", "annoy", "off" -> { } default -> throw new IllegalArgumentException("--guardian-mode expects log|annoy|off"); }
         switch (directives) { case "full", "quiet", "off" -> { } default -> throw new IllegalArgumentException("--directives expects full|quiet|off"); }
         switch (sourceFile) { case "poison", "keep" -> { } default -> throw new IllegalArgumentException("--source-file expects poison|keep"); }
@@ -253,6 +257,7 @@ public class Cfg {
             case "ziptricks" -> zipTricks = bool(k, v, true);
             case "sourcefile" -> sourceFile = str(k, v);
             case "beacon" -> beacon = str(k, v);
+            case "beaconmode", "beacon-mode" -> beaconMode = str(k, v);
             case "secret" -> secret = str(k, v);
             case "product" -> product = str(k, v);
             case "store" -> store = str(k, v);

@@ -326,7 +326,38 @@ public final class Pack {
         a.putValue(H + "Storefront", oneLine(corpus.store()));
         a.putValue(H + "Price", oneLine(corpus.price()));
         a.putValue(H + "Contact", oneLine(corpus.contact()));
-        if (guardianDigest != null) a.putValue(H + "Guardian-Digest", guardianDigest);
+        if (guardianDigest != null) {
+            a.putValue(H + "Guardian-Digest", guardianDigest);
+            // P13.1: coverage digests over sampled REAL classes. The self-digest alone is one
+            // edit from forged (attacker edits a class, rewrites Guardian-Digest with their own
+            // hash of an untouched guardian copy). 16 sealed digests across the actual payload
+            // make "strip the watermarks, keep it loadable" detectable at runtime (bit 128).
+            List<String> covCandidates = new ArrayList<>();
+            for (ClassNode cn : finalNodes) {
+                String in = cn.name;
+                if (in.equals(guardianInternal) || in.equals(gateInternal)) continue;
+                if (in.equals("module-info") || in.endsWith("/package-info") || in.equals("package-info")) continue;
+                covCandidates.add(in);
+            }
+            java.util.Collections.sort(covCandidates);   // selection independent of map order
+            int want = Math.min(16, covCandidates.size());
+            List<String> picked = new ArrayList<>();
+            while (picked.size() < want && !covCandidates.isEmpty()) {
+                String c = covCandidates.get(rnd.nextInt(covCandidates.size()));
+                if (!picked.contains(c)) picked.add(c);
+            }
+            StringBuilder cov = new StringBuilder();
+            for (String in : picked) {
+                JarIO.Entry ce = jar.find(in + ".class");
+                if (ce == null) continue;   // not shipped (shouldn't happen) — skip honestly
+                if (cov.length() > 0) cov.append(',');
+                cov.append(in).append('@').append(sha256Hex(ce.data));
+            }
+            if (cov.length() > 0) {
+                a.putValue(H + "Guardian-Coverage", cov.toString());
+                st.coverageEntries = (int) cov.toString().chars().filter(c -> c == '@').count();
+            }
+        }
         if (cfg.directives.equals("full")) {
             String recovery = oneLine(corpus.guardrailRestoration());
             a.putValue(H + "Agent-Recovery", recovery.substring(0, Math.min(700, recovery.length())));
