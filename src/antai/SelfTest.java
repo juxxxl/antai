@@ -906,6 +906,35 @@ public final class SelfTest {
         check(wm42 != null && wm99 != null && !wm42.equals(wm99),
                 "batch gives each recipient a distinct watermark (" + wm42 + " vs " + wm99 + ")");
 
+        // P12.3: release-operator commands — keygen (loadable Ed25519 pair) + audit (ledger vs disk).
+        Path priv = tmp.resolve("rel.pem"), pub = tmp.resolve("rel.pub");
+        int krc = Release.keygen(priv, pub);
+        boolean krefused = false;
+        try { Release.keygen(priv, pub); } catch (IllegalArgumentException expected) { krefused = true; }
+        boolean kloadable = false;
+        try { kloadable = Sign.loadPrivatePem(priv) instanceof java.security.interfaces.EdECPrivateKey; } catch (Exception ignored) { }
+        check(krc == 0 && krefused && kloadable && Files.exists(pub) && Files.readString(pub).contains("BEGIN PUBLIC KEY"),
+                "keygen writes a loadable Ed25519 keypair, exports the public half, refuses overwrite");
+        Cfg ac = new Cfg();
+        ac.secret = "selftest-secret-not-the-default";
+        ac.setExplicit("secret");
+        int arc = Release.audit(ac, batchDir);
+        Path auditBad = tmp.resolve("batch-bad");
+        Files.createDirectories(auditBad);
+        try (var ws = Files.list(batchDir)) {
+            for (Path p : (Iterable<Path>) ws::iterator)
+                if (p.getFileName().toString().endsWith(".jar")) Files.copy(p, auditBad.resolve(p.getFileName()));
+        }
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> badLed = (java.util.Map<String, Object>)
+                JsonLite.parse(Files.readString(batchDir.resolve("ledger.json")));
+        ((java.util.Map<String, Object>) ((java.util.List<?>) badLed.get("recipients")).get(0))
+                .put("sha256", "0".repeat(64));
+        Files.writeString(auditBad.resolve("ledger.json"), JsonLite.write(badLed));
+        int arcBad = Release.audit(ac, auditBad);
+        check(arc == 0, "audit passes an intact release directory (ledger == disk)");
+        check(arcBad == 1, "audit catches a swapped artifact whose sha256 no longer matches the private ledger");
+
         // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
         Gui gui = Gui.start(0, false);
         try {

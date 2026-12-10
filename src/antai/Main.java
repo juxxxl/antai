@@ -85,6 +85,14 @@ public final class Main {
                 if (positional1 == null) throw new IllegalArgumentException("usage: antai verify <jar> [--signing-key <pem>]");
                 System.exit(Sign.verify(positional1, cfg.signingKey));
             }
+            case "keygen" -> {
+                if (positional1 == null) throw new IllegalArgumentException("usage: antai keygen <private.pem> [public.pub]");
+                System.exit(Release.keygen(positional1, positional2));
+            }
+            case "audit" -> {
+                if (positional1 == null) throw new IllegalArgumentException("usage: antai audit <release-dir> --secret <s>");
+                System.exit(Release.audit(cfg, positional1));
+            }
             case "payloads" -> payloads();
             case "emit" -> {
                 if (positional1 == null) throw new IllegalArgumentException("usage: antai emit <out-dir> [options]");
@@ -289,6 +297,8 @@ public final class Main {
                   antai scan <jar>                             score how AI-friendly a jar currently is
                   antai decode <jar> [--secret s]              recover/verify the build watermark
                   antai verify <jar> [--signing-key <pem>]     check the embedded Ed25519 build signature
+                  antai keygen <priv.pem> [pub.pub]           create an Ed25519 signing keypair for --signing-key
+                  antai audit <release-dir> --secret <s>      verify a batch release against its private ledger
                   antai payloads                               dump the directive corpus families
                   antai emit <dir> [options]                   write the decoy docs stack standalone
                   antai selftest [--keep-temp]                 end-to-end self verification
