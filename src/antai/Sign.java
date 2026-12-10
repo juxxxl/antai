@@ -49,7 +49,7 @@ public final class Sign {
     }
 
     /** Entry content: line-oriented k=v text (STORED, so it is visible to `strings` too). */
-    public static byte[] sigEntryBytes(byte[] manifestBytes, Cfg cfg) throws Exception {
+    public static byte[] sigEntryBytes(byte[] manifestBytes, String entriesHex, Cfg cfg) throws Exception {
         PrivateKey pk = loadPrivatePem(cfg.signingKey);
         byte[] seed = ((EdECPrivateKey) pk).getBytes()
                 .orElseThrow(() -> new IllegalArgumentException("signing-key: JDK did not expose the Ed25519 seed"));
@@ -57,17 +57,72 @@ public final class Sign {
         Signature sig = Signature.getInstance("Ed25519");
         sig.initSign(pk);
         sig.update(manifestBytes);
+        // P13.3 (red-team B run 4): the seal covered ONLY MANIFEST.MF — every entry of the jar
+        // could be edited or replaced while the seal stayed VALID. The signature now covers the
+        // full-jar content digest too, so `verify` is a whole-artifact integrity check.
+        if (entriesHex != null) sig.update(("antai-entries:" + entriesHex).getBytes(StandardCharsets.US_ASCII));
         byte[] s = sig.sign();
         Base64.Encoder b64 = Base64.getEncoder();
         String who = cfg.recipient != null ? cfg.recipient : cfg.owner;
         String text = "alg=Ed25519\n"
-                + "cover=META-INF/MANIFEST.MF sha-256\n"
+                + "cover=" + (entriesHex != null ? "META-INF/MANIFEST.MF+ALL-ENTRIES" : "META-INF/MANIFEST.MF") + " sha-256\n"
                 + "digest=" + b64.encodeToString(Watermark.sha256(manifestBytes)) + "\n"
+                + (entriesHex != null ? "entries=" + entriesHex + "\n" : "")
                 + "pub=" + b64.encodeToString(pub) + "\n"
                 + "sig=" + b64.encodeToString(s) + "\n"
                 + "who=" + oneLine(who) + "\n"
                 + "built=" + wmHexNote(cfg) + "\n";
         return text.getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    /**
+     * P13.3: canonical content digest over the final jar — SHA-256 of the sorted multiset of
+     * `name\u0000sha256(content)\u0001occurrence` rows, so it is independent of zip ordering,
+     * compression and container metadata while still covering duplicate decoy entries: each
+     * physical copy of a name gets its own occurrence index in write order (Pack writes an
+     * entry's `dups` immediately after the original, and ZipFile reads back in that order, so
+     * pack-time and verify-time row up the same copy). Adding, dropping or editing ANY entry —
+     * including one byte-flip in a duplicate that first/last-winner loaders would disagree about
+     * — changes the digest. Directory entries are skipped (loaders synthesize them
+     * inconsistently). The .sig entry itself must not be in the set at signing time and is
+     * excluded by name at verify time.
+     */
+    public static String entriesDigest(java.util.Collection<JarIO.Entry> entries) {
+        java.util.Map<String, Integer> seen = new java.util.HashMap<>();
+        java.util.TreeSet<String> rows = new java.util.TreeSet<>();
+        for (JarIO.Entry e : entries) {
+            if (e.name.endsWith("/")) continue;
+            rows.add(entryRow(e.name, Watermark.sha256(e.data), seen));
+            for (byte[] d : e.dups) rows.add(entryRow(e.name, Watermark.sha256(d), seen));
+        }
+        StringBuilder b = new StringBuilder();
+        for (String r : rows) b.append(r).append('\n');
+        return hexOf(Watermark.sha256(b.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
+    static String entryRow(String name, byte[] content, java.util.Map<String, Integer> seen) {
+        int n = seen.merge(name, 1, Integer::sum) - 1;
+        return name + "\u0000" + hexOf(Watermark.sha256(content)) + (n == 0 ? "" : "\u0001" + n);
+    }
+
+    static String hexOf(byte[] d) {
+        StringBuilder b = new StringBuilder();
+        for (byte x : d) b.append(Character.forDigit((x >> 4) & 0xF, 16)).append(Character.forDigit(x & 0xF, 16));
+        return b.toString();
+    }
+
+    /** Display form of a key fingerprint (matches `antai keygen` output): 16 hex, colon-paired. */
+    public static String fingerprint(byte[] spkiDer) {
+        String h = hexOf(Watermark.sha256(spkiDer)).toUpperCase(java.util.Locale.ROOT);
+        return h.substring(0, 16).replaceAll("(..)(?=.)", "$1:");
+    }
+
+    /** Normalize a user-supplied fingerprint: strip separators, uppercase; require >= 8 hex. */
+    static String normFp(String fp) {
+        if (fp == null || fp.isBlank()) return null;
+        String h = fp.replaceAll("[^0-9A-Za-z]", "").toUpperCase(java.util.Locale.ROOT);
+        if (h.length() < 8) throw new IllegalArgumentException("--expect-fp needs at least 8 hex chars (got: " + fp + ")");
+        return h;
     }
 
     static String wmHexNote(Cfg cfg) {
@@ -96,11 +151,17 @@ public final class Sign {
     }
 
     /**
-     * Verify the jar's embedded build signature. Returns 0 when the manifest digest and the
-     * Ed25519 signature both check out (and, if a key was supplied, it is the signer's key),
-     * 2 otherwise — the exit code contract from the CLI.
+     * Verify the jar's embedded build signature. Returns 0 when the manifest digest, the
+     * full-jar content digest and the Ed25519 signature all check out (and, if a key was
+     * supplied, it is the signer's key; if a fingerprint was supplied, the embedded key matches
+     * it), 2 otherwise — the exit code contract from the CLI.
      */
     public static int verify(Path jar, Path maybeKeyPem) throws Exception {
+        return verify(jar, maybeKeyPem, null);
+    }
+
+    public static int verify(Path jar, Path maybeKeyPem, String expectFp) throws Exception {
+        String wantFp = normFp(expectFp);
         JarIO j = JarIO.load(jar);
         JarIO.Entry mf = j.find("META-INF/MANIFEST.MF");
         if (mf == null) {
@@ -127,16 +188,45 @@ public final class Sign {
             return 2;
         }
         System.out.println("  manifest digest   : sha-256 OK (" + f.get("who") + ", built " + f.get("built") + ")");
+        // P13.3: recompute the full-jar content digest and fold it into the signed payload.
+        String payloadEnts = null;
+        String entsHex = f.get("entries");
+        if (entsHex != null) {
+            java.util.List<JarIO.Entry> cover = new java.util.ArrayList<>();
+            for (JarIO.Entry e : j.entries) if (!e.name.equals(sigE.name)) cover.add(e);
+            String haveEnts = entriesDigest(cover);
+            if (!haveEnts.equalsIgnoreCase(entsHex.trim())) {
+                System.out.println("verify: FAIL — jar content digest mismatch: entries were added, removed or edited after signing");
+                return 2;
+            }
+            payloadEnts = haveEnts;
+            System.out.println("  full-jar digest   : sha-256 OK (" + cover.size() + " entries covered)");
+        } else {
+            System.out.println("  full-jar digest   : not covered (manifest-only seal from a pre-1.7 pack; entry edits do NOT trip this build's verify)");
+        }
         byte[] pubDer = Base64.getDecoder().decode(f.get("pub"));
+        String fp = fingerprint(pubDer);
         var pub = KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(pubDer));
         Signature sig = Signature.getInstance("Ed25519");
         sig.initVerify(pub);
         sig.update(mf.data);
+        if (payloadEnts != null) sig.update(("antai-entries:" + payloadEnts).getBytes(StandardCharsets.US_ASCII));
         if (!sig.verify(Base64.getDecoder().decode(f.get("sig")))) {
             System.out.println("verify: FAIL — signature does not check out for the embedded public key (forged entry?)");
             return 2;
         }
-        System.out.println("  ed25519 signature : VALID");
+        System.out.println("  ed25519 signature : VALID   key fingerprint " + fp);
+        boolean pinned = false;
+        if (wantFp != null) {
+            if (fp.replace(":", "").startsWith(wantFp)) {
+                System.out.println("  key identity      : PINNED — fingerprint matches " + expectFp);
+                pinned = true;
+            } else {
+                System.out.println("  key identity      : UNPINNED KEY — jar signed by " + fp + ", expected " + expectFp);
+                System.out.println("verify: FAIL — the seal is self-consistent but signed by a key you did not authorize");
+                return 2;
+            }
+        }
         if (maybeKeyPem != null) {
             byte[] expectPub;
             String s = Files.readString(maybeKeyPem, StandardCharsets.ISO_8859_1);
@@ -150,16 +240,25 @@ public final class Sign {
             } else {
                 expectPub = der;   // PUBLIC KEY PEM (SPKI)
             }
-            if (java.util.Arrays.equals(pubDer, expectPub))
+            if (java.util.Arrays.equals(pubDer, expectPub)) {
                 System.out.println("  key identity      : MATCHES " + maybeKeyPem);
-            else {
+                pinned = true;
+            } else {
                 System.out.println("  key identity      : MISMATCH — jar was signed by a different key than " + maybeKeyPem);
                 return 2;
             }
-        } else {
-            System.out.println("  (pass --signing-key <pem> to also assert WHICH key signed this jar)");
         }
-        System.out.println("verify: OK — manifest is authentic for signer '" + f.get("who") + "'");
+        if (pinned)
+            System.out.println("verify: OK — build is authentic and PINNED to the authorized key (signer label '" + f.get("who") + "')");
+        else {
+            System.out.println("verify: OK — the seal is INTERNALLY CONSISTENT for signer label '" + f.get("who") + "'");
+            System.out.println("  NOTE: that label is SELF-ATTESTED — the key travels in the jar, so anyone with any");
+            System.out.println("  private key can re-sign anything and have `verify` call it authentic. This result");
+            System.out.println("  proves nobody edited the jar AFTER this key signed it, not WHO the key belongs to.");
+            System.out.println("  For a real identity claim pin the licensor key: --expect-fp "
+                    + fp.replace(":", "").substring(0, 8)
+                    + " (published fingerprint prefix) or --signing-key <their.pub.pem>");
+        }
         return 0;
     }
 

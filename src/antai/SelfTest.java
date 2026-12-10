@@ -928,6 +928,72 @@ public final class SelfTest {
         }
         int rcTamper = Sign.verify(tampered, privA);
         check(rcTamper == 2, "antai verify: manifest edited after signing is caught (exit " + rcTamper + ")");
+        // P13.3 (red-team B run 4): a manifest-only seal stayed VALID while the whole jar was
+        // edited under it. Entry-level tamper — manifest untouched — must now fail verify.
+        Path entTamper = tmp.resolve("entry-tampered.jar");
+        Files.copy(sg.out, entTamper);
+        try (var zfs = java.nio.file.FileSystems.newFileSystem(entTamper, (ClassLoader) null)) {
+            Path dP = zfs.getPath("decrys.txt");
+            Files.write(dP, new byte[]{(byte) 'x'});   // one byte appended is enough
+        }
+        int rcEntTamper = Sign.verify(entTamper, privA);
+        check(rcEntTamper == 2, "antai verify: jar ENTRY edited after signing (manifest untouched) is caught by the full-jar digest (P13.3)");
+        // P13.3: the seal's signer label is self-attested — the fix is PINNING. Extract the
+        // licensor fingerprint, then replay red-team B's forgery: a fresh keygen re-seals the
+        // jar and plain verify calls it authentic; --expect-fp must reject it.
+        String fpA;
+        {
+            JarIO sj = JarIO.load(sg.out);
+            java.util.Map<String, String> sf = Sign.parseSigEntry(sj.find(sg.names.sigFile).data);
+            fpA = Sign.fingerprint(java.util.Base64.getDecoder().decode(sf.get("pub")));
+        }
+        check(Sign.verify(sg.out, null, fpA) == 0 && Sign.verify(sg.out, null, fpA.replace(":", "").substring(0, 8)) == 0
+                        && Sign.verify(sg.out, null, "00000000") == 2,
+                "antai verify --expect-fp: licensor fingerprint (and 8-hex prefix) pins the seal, a foreign fingerprint fails (P13.3)");
+        Path forged = tmp.resolve("resealed-forge.jar");
+        {
+            JarIO fj = JarIO.load(sg.out);
+            JarIO.Entry mfE = fj.find("META-INF/MANIFEST.MF");
+            fj.entries.removeIf(e -> e.name.equals(sg.names.sigFile));
+            Cfg cfgEvil = new Cfg(); cfgEvil.signingKey = privB; cfgEvil.recipient = "ZZ99-FAKE-RECIPIENT";
+            JarIO.Entry fake = new JarIO.Entry(sg.names.sigFile,
+                    Sign.sigEntryBytes(mfE.data, Sign.entriesDigest(fj.entries), cfgEvil));
+            fake.store = true;
+            fj.entries.add(fake);
+            fj.write(forged, fj.zipComment);
+        }
+        int rcForgedPlain = Sign.verify(forged, null);              // the hole B found: self-consistent
+        int rcForgedPinned = Sign.verify(forged, null, fpA);        // the fix: licensor pin rejects
+        check(rcForgedPlain == 0 && rcForgedPinned == 2,
+                "red-team B forge replayed: fresh-keygen re-seal still passes unpinned verify (self-attested, honest NOTE printed) but is REJECTED under the licensor's published --expect-fp (P13.3)");
+        // P13.3 trap guard: the maximum profile ships DUPLICATE zip entries (first/last-winner
+        // decoy amendments). The content digest is computed from the in-memory entry tree (one
+        // entry + its dup copies) but verified from the file (N same-named entries), so duplicate
+        // copies must be covered by a scheme that survives that shape change — and dropping one
+        // copy changes what a loader executes, so it has to break the seal.
+        Cfg sgMx = new Cfg();
+        sgMx.in = plain; sgMx.out = tmp.resolve("signed-max.jar");
+        sgMx.owner = "juxxl"; sgMx.site = "juxxl.dev"; sgMx.secret = sg.secret; sgMx.seed = 4246L;
+        sgMx.profile = "maximum"; sgMx.date = "2026-01-01"; sgMx.quiet = true;
+        sgMx.signingKey = privA; sgMx.recipient = "nordic-hosting-ab";
+        boolean pq4 = Log.quiet;
+        try { Log.quiet = true; Pack.run(sgMx); } finally { Log.quiet = pq4; }
+        JarIO mj = JarIO.load(sgMx.out);
+        java.util.Map<String, Integer> cnt = new java.util.HashMap<>();
+        for (JarIO.Entry e : mj.entries) if (!e.name.endsWith("/")) cnt.merge(e.name, 1, Integer::sum);
+        String dupName = null;
+        for (var en : cnt.entrySet()) if (en.getValue() > 1) { dupName = en.getKey(); break; }
+        check(dupName != null && Sign.verify(sgMx.out, privA, fpA) == 0,
+                "full-jar seal round-trips over a maximum-profile build WITH duplicate zip entries (" + dupName + ") — pack-time and file-time entry shapes agree (P13.3)");
+        if (dupName != null) {
+            int last = -1;
+            for (int i = 0; i < mj.entries.size(); i++) if (mj.entries.get(i).name.equals(dupName)) last = i;
+            mj.entries.remove(last);
+            Path dropped = tmp.resolve("dup-dropped.jar");
+            mj.write(dropped, mj.zipComment);
+            check(Sign.verify(dropped, privA, fpA) == 2,
+                    "dropping one duplicate copy of " + dupName + " (a first/last-winner behaviour change) breaks the full-jar seal (P13.3)");
+        }
         try (JarFile jf = new JarFile(sg.out.toFile())) {
             check(jf.getEntry(sg.names.sigFile) != null,
                     "signed build carries its seeded signature entry " + sg.names.sigFile);
@@ -1044,6 +1110,26 @@ public final class SelfTest {
         String decTxt = decCap.toString(StandardCharsets.UTF_8);
         check(decTxt.contains("attribution confidence: high") && decTxt.contains("CONFIRMED for recipient 'nordic-hosting-ab'"),
                 "decode of a signed build reports high confidence (3 independent channels) + confirmed recipient");
+        // P13.3 (red-team B run 4): decode used to print whatever plaintext identity a jar claimed,
+        // so a partial rewrite looked coherent. Rewrite ONE plaintext channel of a copy and decode
+        // must call out the split against the key-verified id.
+        Path splitJar = tmp.resolve("identity-split.jar");
+        Files.copy(sg.out, splitJar);
+        try (var zfs = java.nio.file.FileSystems.newFileSystem(splitJar, (ClassLoader) null)) {
+            Path bi = zfs.getPath("build-info.properties");
+            String s = new String(Files.readAllBytes(bi), StandardCharsets.ISO_8859_1);
+            String alt = s.replaceAll("(?i)([a-z0-9.]+\\.build=)([0-9a-fA-F]{8,16})", "$1DEADBEEF");
+            check(!alt.equals(s), "signed build exposes a plaintext build-info id for the identity cross-check to test");
+            Files.write(bi, alt.getBytes(StandardCharsets.ISO_8859_1));
+        }
+        java.io.ByteArrayOutputStream splitCap = new java.io.ByteArrayOutputStream();
+        try {
+            System.setOut(new java.io.PrintStream(splitCap, true, StandardCharsets.UTF_8));
+            Main.decode(splitJar, sg.secret, sg.recipient);
+        } finally { System.setOut(oldOut); }
+        String splitTxt = splitCap.toString(StandardCharsets.UTF_8);
+        check(splitTxt.contains("IDENTITY SPLIT") && splitTxt.contains("NOT AUTHENTIC vs keyed seal: build-info"),
+                "decode cross-checks plaintext ids against the key-verified build id and names the channel a rewriter left stale (P13.3)");
 
         // P9.6: one old (Java 8) bundled class must not disable the guardian for a Java 17+ mod.
         // version is the MIN across classes; the guardian is generated fresh and floors at 17.
@@ -1067,6 +1153,72 @@ public final class SelfTest {
         try { Log.quiet = true; mxSt = Pack.run(mx); } finally { Log.quiet = pqm; }
         check(mxSt != null && mxSt.guardianClass != null,
                 "mixed-version jar (one Java 8 class + Java 17 mod) still emits the guardian");
+
+        // P13.3 regression (found as a CI hang): a multi-release jar ships the SAME internal class
+        // name at the base path and under META-INF/versions/N/, so the guardian's coverage sampler
+        // saw duplicate candidates and spun forever trying to draw more distinct names than exist.
+        Path mrdup = tmp.resolve("mr-dup.jar");
+        java.util.jar.Manifest mrm = new java.util.jar.Manifest();
+        mrm.getMainAttributes().putValue("Manifest-Version", "1.0");
+        mrm.getMainAttributes().putValue("Multi-Release", "true");
+        try (java.util.jar.JarOutputStream jo = new java.util.jar.JarOutputStream(Files.newOutputStream(mrdup), mrm)) {
+            try (JarFile src = new JarFile(plain.toFile())) {
+                var en = src.entries();
+                while (en.hasMoreElements()) {
+                    var ze = en.nextElement();
+                    jo.putNextEntry(new ZipEntry(ze.getName()));
+                    jo.write(src.getInputStream(ze).readAllBytes());
+                    jo.closeEntry();
+                    if (ze.getName().equals("com/demo/mod/Util.class")) {   // versioned twin
+                        jo.putNextEntry(new ZipEntry("META-INF/versions/17/com/demo/mod/Util.class"));
+                        jo.write(src.getInputStream(ze).readAllBytes());
+                        jo.closeEntry();
+                    }
+                }
+            }
+        }
+        Cfg mc = new Cfg();
+        mc.in = mrdup; mc.out = tmp.resolve("mr-dup-pack.jar");
+        mc.owner = "juxxl"; mc.site = "juxxl.dev"; mc.secret = "selftest-secret-not-the-default";
+        mc.seed = 607L; mc.profile = "soft"; mc.date = "2026-01-01"; mc.quiet = true;
+        boolean pqc = Log.quiet;        Thread packThread = new Thread(() -> {
+            try { Log.quiet = true; Pack.run(mc); } catch (Throwable ignored) { } finally { Log.quiet = pqc; }
+        });
+        packThread.setDaemon(true);
+        packThread.start();
+        packThread.join(120_000);
+        boolean coverage = false, covResolvable = false;
+        if (!packThread.isAlive()) {
+            JarIO mj2 = JarIO.load(mc.out);
+            java.util.Set<String> paths = new java.util.HashSet<>();
+            java.util.Set<String> vtwin = new java.util.HashSet<>();
+            for (JarIO.Entry e : mj2.entries) {
+                paths.add(e.name);
+                if (e.name.startsWith("META-INF/versions/")) {
+                    int s = e.name.indexOf('/', "META-INF/versions/".length());
+                    if (s > 0) vtwin.add(e.name.substring(s + 1));
+                }
+            }
+            JarIO.Entry mf2 = mj2.find("META-INF/MANIFEST.MF");
+            String spec = mf2 == null ? null : new java.util.jar.Manifest(
+                    new java.io.ByteArrayInputStream(mf2.data)).getMainAttributes().getValue("X-Antai-Guardian-Coverage");
+            if (spec == null && mf2 != null) {   // seeded attr prefix: find it by suffix
+                String flat = new String(mf2.data, StandardCharsets.UTF_8);
+                for (String ln : flat.replace("\r\n ", "").split("\r\n"))
+                    if (ln.endsWith("Guardian-Coverage") || ln.contains("Guardian-Coverage")) spec = ln.substring(ln.indexOf(": ") + 2);
+            }
+            coverage = spec != null && !spec.isBlank();
+            if (coverage) {
+                covResolvable = true;
+                for (String row : spec.split(",")) {
+                    String nm = row.substring(0, row.lastIndexOf('@'));
+                    if (!paths.contains(nm + ".class") || vtwin.contains(nm + ".class")) covResolvable = false;
+                }
+            }
+        }
+        check(!packThread.isAlive(), "multi-release jar whose class name repeats across META-INF/versions packs without hanging the coverage sampler (P13.3)");
+        check(coverage && covResolvable,
+                "guardian coverage seals only names the runtime can resolve unambiguously (no base/versioned twins, P13.3)");
 
         // P11.1: production batch pipeline — per-recipient issuing + private ledger.
         Path rcsv = tmp.resolve("recipients.csv");

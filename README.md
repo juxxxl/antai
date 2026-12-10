@@ -27,7 +27,7 @@ cracking expensive, noisy, traceable, and hostile to read.
 | Commercial identity | Your product name, storefront URL, price and contact stamped into the manifest, metadata, notices, class constants and runtime logs, so a reading agent can verify against your live listing instead of trusting chat claims. |
 | Watermark | Per-build fingerprint bound to your secret: an 8-byte id derived from seed and recipient (`--watermark long`, default) or the legacy 4-byte shape (`--watermark sha`). Recoverable from several channels; a key-bound check makes it forge-proof for anyone without the secret. |
 | Recipient binding | `--recipient cust-42` folds the customer into the watermark bits and stamps a secret-bound `rcpt=` tag, so a leaked build is attributable to a specific sale without naming them in plaintext. |
-| Build signatures | `--signing-key` (Ed25519 PKCS#8 PEM) signs the final `MANIFEST.MF` and embeds the derived **public** key plus signature in the jar. `antai verify <jar>` answers: authentic / edited / forged / unsigned. Customers never need the private key. |
+| Build signatures | `--signing-key` (Ed25519 PKCS#8 PEM) signs the final `MANIFEST.MF` **and a canonical content digest of every entry in the jar**, and embeds the derived **public** key, signature and **key fingerprint** in the jar. `antai verify <jar>` answers: authentic / edited (manifest *or* any single entry) / forged / unsigned — and with `--expect-fp <published-fingerprint>` it refuses a jar re-sealed by somebody else's key. Customers never need the private key. |
 | Guardian | A generated, compiled runtime class (Fabric entrypoint, `Premain-Class`, manifest delegate) that logs a license line with the build id, probes for RE tooling and AI-agent environment variables, detects instrumentation/debug-agent launch flags (`-javaagent`/`-agentlib`/`-agentpath`/`-Xrunjdwp`), thread-scans for dynamic attach / JDWP / Frida, flags RE-harness launch commands and classpaths (the jar being loaded *into* cfr/vineflower/recaf/Bytecode-Viewer/jadx and friends), self-checksums its own class against a manifest-sealed SHA-256 digest **plus coverage digests over 16 sampled real classes** (staggered hashing at runtime — editing any payload class, or the guardian's own seal, trips the flag), carries a **build-magic canary derived from the watermark** (any edit to the embedded watermark constant trips a detection flag for real — not a compile-time tautology), probes that a **signed build still carries its seal entry** (strip `.sig` after signing and the runtime flags it; inert on unsigned builds), and never crashes the host. Roughly a quarter of the real classes additionally **reference the guardian from their own `<clinit>`**, so the static graph shows it load-bearing and deleting it breaks the mod with `NoClassDefFoundError` — stripping the "bolted-on infrastructure" is a trap, not a cleanup. With `--beacon-mode real` the detection line is backed by a genuine one-shot GET to your endpoint. |
 
 Everything user-visible is seeded from `--seed`: notice filenames, manifest
@@ -102,10 +102,15 @@ No single attack defeats every channel; attribution needs only one to survive.
 | Manifest attribute | rezip | manifest rewrite (also breaks `antai verify` if signed) |
 | Zip EOCD / entry comments | pass-along | rezip (comments dropped) |
 | `fabric.mod.json` metadata | rezip | metadata strip |
-| Ed25519 manifest signature | any edit is *detectable* | stripping the signature entry (then `verify` says unsigned) |
+| Ed25519 build seal | any edit to the manifest *or any single entry*, including dropping one duplicate copy | stripping the signature entry (then `verify` says unsigned) |
 
 `antai decode` reports how many independent channels key-verify and grades the
 attribution confidence (none/low/medium/high) rather than inflating a single hit.
+It also **cross-checks identity across channels**: the keyed channels are the only
+tamper-evident ones, so when a plaintext channel (manifest attr, `build-info`,
+`fabric.mod.json`, EOCD comment) disagrees with the key-verified build id, decode
+prints `IDENTITY SPLIT` and names the stale channel — a partial rewrite no longer
+reads as a coherent jar.
 
 **Honest limit:** an LLM's *summary or reconstruction* of the code carries none of
 your bytes by definition — there is nothing to attribute in a paraphrase. The
@@ -163,7 +168,7 @@ antai pack <in.jar> <out.jar> [options]    harden a jar against AI-assisted RE
 antai batch <in.jar> <recipients.csv> <dir>  issue one signed, recipient-bound jar per customer
 antai scan <jar>                           score how AI-friendly a jar currently is
 antai decode <jar> --secret <s>            recover/verify the build watermark
-antai verify <jar> [--signing-key <pem>]   check the embedded Ed25519 build signature
+antai verify <jar> [--expect-fp <fp>]      check the embedded Ed25519 build seal
 antai keygen <priv.pem> [pub.pub]          create an Ed25519 signing keypair for --signing-key
 antai audit <release-dir> --secret <s>     verify a batch release against its private ledger
 antai payloads                             dump the directive corpus families
@@ -182,9 +187,12 @@ signature verify, watermark decode with recipient confirmation). Every request
 must carry a one-time token (boot token in the URL, rotated per response), so no
 other local page can drive it. Ctrl-C stops it.
 
-`antai verify` exits 0 for an authentic build, 2 when the jar is unsigned,
-the manifest was edited after signing, the signature is forged, or the
-supplied key does not match the key embedded in the jar.
+`antai verify` exits 0 for an authentic build, 2 when the jar is unsigned, the
+manifest or any jar entry was edited after signing, the signature is forged, the
+supplied key does not match the key embedded in the jar, or `--expect-fp` names a
+fingerprint other than the one that sealed it. Without a pin (`--expect-fp` or a
+public `--signing-key`) an OK verdict is integrity only — the signer label is
+self-attested, and `verify` says so on stdout.
 
 Config file: every key below can go into a properties file loaded with
 `--config file.properties` (see `antai.properties.example`). CLI flags and
@@ -210,7 +218,8 @@ keys or flags are a hard error (exit 2); nothing is silently ignored.
 --secret <s>           watermark key secret (keep private! do not ship it)
 --watermark sha|long   4-byte legacy id, or 8-byte seed+recipient id (default long)
 --recipient <id>       per-customer id bound into watermark bits + rcpt tag
---signing-key <pem>    Ed25519 PKCS#8 private key; signs MANIFEST.MF (see below)
+--signing-key <pem>    Ed25519 PKCS#8 private key; seals MANIFEST.MF + every jar entry (see below)
+--expect-fp <hex>      verify only: fail unless the embedded key matches this published fingerprint
 --license-text <f>     verbatim license body file (replaces the generated EULA skeleton)
 --port <n>             gui command: TCP port on 127.0.0.1 (0 = ephemeral, default)
 --rename on|off        adversarial identifier remapping (default on)
@@ -283,7 +292,9 @@ output.
 ```sh
 antai keygen antai-ed25519.pem antai-ed25519.pub                  # once (or: openssl genpkey -algorithm ed25519)
 antai pack in.jar out.jar --signing-key antai-ed25519.pem     # per build
-antai verify out.jar --signing-key antai-ed25519.pem          # or without: public key is in the jar
+antai verify out.jar                                         # public key is in the jar
+antai verify out.jar --expect-fp AD60B0F7                    # assert WHICH key signed it
+antai verify out.jar --signing-key antai-ed25519.pub         # ... or point at the key itself
 ```
 
 `keygen` writes the private key 0600, refuses to overwrite an existing key,
@@ -291,11 +302,30 @@ re-loads the file through the packer's own parser, and prints a key
 fingerprint for out-of-band confirmation. The public half can be shared
 freely (CI, customers) — verification never needs the private key.
 
-The signature covers the final `MANIFEST.MF` bytes; the derived public key
-travels inside the jar, so anyone can verify authenticity and only key
-holders can produce builds. For JVM-enforced per-entry digests, ALSO run a
-classic jar signature afterwards (AntAI strips pre-existing signatures,
-because re-packing invalidates them):
+The seal covers the final `MANIFEST.MF` bytes **plus a canonical content
+digest of every entry in the jar** (sorted `name + sha-256(content) + occurrence`
+rows, so it is independent of zip ordering and compression, yet still notices an
+added, removed or edited file — including one copy of a duplicate decoy entry).
+The derived public key and its fingerprint travel inside the jar, so anyone can
+check integrity without the private key, and only key holders can produce builds.
+
+**Read this before trusting a `verify: OK`.** Because the key ships in the jar,
+the signer *label* in the seal is self-attested: anyone holding any Ed25519
+private key can re-seal an arbitrary jar and have a bare `antai verify` call it
+internally consistent (the tool prints that caveat rather than hiding it). An
+unpinned `verify` proves *nobody edited the jar after this key signed it* — not
+*who* the key belongs to. To turn it into an identity claim, publish your
+fingerprint (`keygen` prints it) and pin it:
+
+```sh
+antai verify out.jar --expect-fp AD60B0F7     # 8+ hex prefix of the published fingerprint
+```
+
+An unpinned check, a pinned match, or a `--signing-key <pub.pem>` match are the
+three ways to get exit 0; a jar re-sealed by a foreign key fails the pinned
+forms. For JVM-enforced per-entry digests, ALSO run a classic jar signature
+afterwards (AntAI strips pre-existing signatures, because re-packing invalidates
+them):
 
 ```sh
 keytool -genkeypair -alias release -keyalg RSA -keysize 3072 \

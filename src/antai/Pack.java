@@ -341,26 +341,48 @@ public final class Pack {
             // edit from forged (attacker edits a class, rewrites Guardian-Digest with their own
             // hash of an untouched guardian copy). 16 sealed digests across the actual payload
             // make "strip the watermarks, keep it loadable" detectable at runtime (bit 128).
-            List<String> covCandidates = new ArrayList<>();
+            // Distinct internal names only: an MR-jar ships the SAME class name at the base path
+            // and under META-INF/versions/N/, so the coverage sampler saw duplicate candidates and
+            // spun forever trying to draw more distinct names than exist (CI hang, P13.3).
+            //
+            // Only names the guardian can actually RESOLVE are sealable, and only when exactly one
+            // copy exists: the runtime reads the resource at "/<internal>.class", which a JDK 9+
+            // class loader answers with the HIGHEST versioned copy. Sealing base bytes for a class
+            // that also ships under META-INF/versions/ would therefore flag an untouched build
+            // (bit 128 false positive), so versioned twins are excluded.
+            java.util.LinkedHashSet<String> covSet = new java.util.LinkedHashSet<>();
+            java.util.Set<String> entryNames = new java.util.HashSet<>();
+            java.util.Set<String> versionedOnly = new java.util.HashSet<>();
+            for (JarIO.Entry e : jar.entries) {
+                if (e.name.endsWith("/")) continue;
+                entryNames.add(e.name);
+                if (e.name.startsWith("META-INF/versions/")) {
+                    int s = e.name.indexOf('/', "META-INF/versions/".length());   // skip the number
+                    if (s > 0) versionedOnly.add(e.name.substring(s + 1));
+                }
+            }
             for (ClassNode cn : finalNodes) {
                 String in = cn.name;
                 if (in.equals(guardianInternal) || in.equals(gateInternal)) continue;
                 if (in.equals("module-info") || in.endsWith("/package-info") || in.equals("package-info")) continue;
-                covCandidates.add(in);
+                if (versionedOnly.contains(in + ".class")) continue;   // ambiguous at runtime
+                covSet.add(in);
             }
+            List<String> covCandidates = new ArrayList<>();
+            for (String in : covSet)
+                if (jar.find(in + ".class") != null) covCandidates.add(in);   // resolvable at "/" + in + ".class"
             java.util.Collections.sort(covCandidates);   // selection independent of map order
-            int want = Math.min(16, covCandidates.size());
+            // Sampling WITHOUT replacement (removal keeps want <= pool.size()) so the loop cannot
+            // spin when the payload has fewer candidate classes than the sample target.
+            List<String> covPool = new ArrayList<>(covCandidates);
             List<String> picked = new ArrayList<>();
-            while (picked.size() < want && !covCandidates.isEmpty()) {
-                String c = covCandidates.get(rnd.nextInt(covCandidates.size()));
-                if (!picked.contains(c)) picked.add(c);
-            }
+            int want = Math.min(16, covPool.size());
+            while (picked.size() < want) picked.add(covPool.remove(rnd.nextInt(covPool.size())));
+            java.util.Collections.sort(picked);          // attribute order independent of draw order
             StringBuilder cov = new StringBuilder();
             for (String in : picked) {
-                JarIO.Entry ce = jar.find(in + ".class");
-                if (ce == null) continue;   // not shipped (shouldn't happen) — skip honestly
                 if (cov.length() > 0) cov.append(',');
-                cov.append(in).append('@').append(sha256Hex(ce.data));
+                cov.append(in).append('@').append(sha256Hex(jar.find(in + ".class").data));
             }
             if (cov.length() > 0) {
                 a.putValue(H + "Guardian-Coverage", cov.toString());
@@ -437,9 +459,11 @@ public final class Pack {
         }
 
         // ---------------- Ed25519 build signature (optional) ----------------
-        // Covers the FINAL manifest bytes; anything that later edits MANIFEST.MF — repacker,
-        // attr stripper, "just remove the notice" — breaks `antai verify`. Public key rides
-        // inside the entry, so verification needs no keystore.
+        // P13.3: covers the FINAL manifest bytes AND a canonical content digest of every entry
+        // (red-team B: manifest-only seals let the whole jar be edited or identity-rewritten
+        // while verify stayed VALID). Anything that later edits the manifest or any entry —
+        // repacker, attr stripper, class patcher — breaks `antai verify`. Public key +
+        // fingerprint ride inside the entry; real identity needs --expect-fp pinning.
         if (cfg.signingKey != null) {
             JarIO.Entry mfE = jar.find("META-INF/MANIFEST.MF");
             if (mfE == null) {
@@ -448,7 +472,8 @@ public final class Pack {
                 Log.warn("--signing-key: no manifest present (--no-manifest?); added a minimal MANIFEST.MF to sign");
             }
             try {
-                JarIO.Entry sig = new JarIO.Entry(cfg.names.sigFile, Sign.sigEntryBytes(mfE.data, cfg));
+                String entsHex = Sign.entriesDigest(jar.entries);   // sig entry not yet present
+                JarIO.Entry sig = new JarIO.Entry(cfg.names.sigFile, Sign.sigEntryBytes(mfE.data, entsHex, cfg));
                 sig.store = true;   // visible to `strings`, and it must survive deflate-stripping tools
                 jar.add(sig);
                 st.signedEntries = 1;
