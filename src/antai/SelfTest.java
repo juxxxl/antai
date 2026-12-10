@@ -896,6 +896,51 @@ public final class SelfTest {
             check(packed.statusCode() == 200 && packed.body().startsWith("{\"ok\":true")
                     && Files.exists(tmp.resolve("gui-out.jar")), "gui /api/pack hardens a jar in-process and reports it (rc=" + packed.statusCode()
                     + " body=" + JsonLite.str(packed.body().substring(0, Math.min(140, packed.body().length()))) + ")");
+
+            // P11.2: the production GUI endpoints — upload, scan, verify, decode (token chain continues).
+            String t3 = packed.headers().firstValue("X-New-Token").orElse("");
+            java.net.http.HttpResponse<String> up = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/upload?token=" + t3 + "&name=plain.jar"))
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofFile(plain)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(up.statusCode() == 200 && up.body().startsWith("{\"ok\":true") && up.body().contains("\"bytes\":")
+                    && Files.exists(Path.of(String.valueOf(JsonLite.parse(up.body()) instanceof java.util.Map<?, ?> m ? m.get("path") : ""))),
+                    "gui /api/upload lands a drag-dropped jar on a local temp path (rc=" + up.statusCode() + ")");
+            String t4 = up.headers().firstValue("X-New-Token").orElse("");
+            java.net.http.HttpResponse<String> gscan = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/scan?token=" + t4))
+                            .header("Content-Type", "application/json")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"in\":\"" + tmp.resolve("gui-out.jar") + "\"}")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(gscan.statusCode() == 200 && gscan.body().contains("\"score\":") && gscan.body().contains("\"report\":"),
+                    "gui /api/scan returns a friction score + full report");
+            String t5 = gscan.headers().firstValue("X-New-Token").orElse("");
+            java.net.http.HttpResponse<String> vf = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/verify?token=" + t5))
+                            .header("Content-Type", "application/json")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"in\":\"" + tmp.resolve("gui-out.jar") + "\"}")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(vf.statusCode() == 200 && vf.body().contains("\"rc\":") && vf.body().contains("report"),
+                    "gui /api/verify runs signature verification in-process and reports it");
+            String t6 = vf.headers().firstValue("X-New-Token").orElse("");
+            java.net.http.HttpResponse<String> dc = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/decode?token=" + t6))
+                            .header("Content-Type", "application/json")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                                    "{\"in\":\"" + tmp.resolve("gui-out.jar") + "\",\"secret\":\"wm-secret\"}")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(dc.statusCode() == 200 && dc.body().startsWith("{\"ok\":true") && dc.body().contains("watermark"),
+                    "gui /api/decode recovers the watermark from a GUI-packed jar");
+            String t7 = dc.headers().firstValue("X-New-Token").orElse("");
+            java.net.http.HttpResponse<String> bt = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/batch?token=" + t7))
+                            .header("Content-Type", "application/json")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                                    "{\"in\":\"" + plain + "\",\"out\":\"" + tmp.resolve("gui-batch")
+                                            + "\",\"csv\":\"id,name\\ngui-1,Gui Corp\",\"options\":{\"profile\":\"soft\",\"secret\":\"wm-secret\",\"seed\":\"809\",\"date\":\"2026-01-01\"}}")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(bt.statusCode() == 200 && bt.body().contains("\"ledger\":") && Files.exists(tmp.resolve("gui-batch/gui-1.jar")),
+                    "gui /api/batch issues a recipient build + returns the private ledger inline");
         } finally { gui.stop(); }
 
         // ---- 6. friction score went up ----
