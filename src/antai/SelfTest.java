@@ -500,8 +500,8 @@ public final class SelfTest {
             var defM0 = g.getMethod("definedFlags");
             var sealCk0 = g.getDeclaredMethod("sealCheck");
             sealCk0.setAccessible(true);
-            var secM0 = g.getMethod("secFlags", String.class, String.class, String.class, String.class, String.class);
-            int inertSec = (int) secM0.invoke(null, "", "WM", "d", "c", "garbage!");
+            var secM0 = g.getMethod("secFlags", String.class, String.class, String.class, String.class, String.class, String.class);
+            int inertSec = (int) secM0.invoke(null, "", "WM", "d", "c", "g", "garbage!");
             check(pubk0.isEmpty() && (int) defM0.invoke(null) == 0 && (int) sealCk0.invoke(null) == 0 && inertSec == 0,
                     "unsigned guardian: PUBK empty, secFlags/sealCheck/definedFlags all inert 0 (no key => no false 512/256/1024)");
             // P9.3: runtime-integrity digest sealed into the (signed) manifest matches the guardian
@@ -1107,20 +1107,23 @@ public final class SelfTest {
             String digV = sma.getValue(sg.names.attrHeader + "Guardian-Digest");
             String covV = sma.getValue(sg.names.attrHeader + "Guardian-Coverage");
             String secV = sma.getValue(sg.names.attrHeader + "Guardian-Secsig");
-            var secM = gs.getMethod("secFlags", String.class, String.class, String.class, String.class, String.class);
-            int secOk = (int) secM.invoke(null, pkS, wmS, digV, covV, secV);
-            int secCov = (int) secM.invoke(null, pkS, wmS, digV, covV + "x", secV);
-            int secDel = (int) secM.invoke(null, pkS, wmS, digV, covV, null);
+            String gateV = sma.getValue(sg.names.attrHeader + "Guardian-Gate");
+            var secM = gs.getMethod("secFlags", String.class, String.class, String.class, String.class, String.class, String.class);
+            int secOk = (int) secM.invoke(null, pkS, wmS, digV, covV, gateV, secV);
+            int secCov = (int) secM.invoke(null, pkS, wmS, digV, covV + "x", gateV, secV);
+            int secGate = (int) secM.invoke(null, pkS, wmS, digV, covV, gateV + "x", secV);
+            int secDel = (int) secM.invoke(null, pkS, wmS, digV, covV, gateV, null);
             int secFor = (int) secM.invoke(null, java.util.Base64.getEncoder()
-                    .encodeToString(kpB.getPublic().getEncoded()), wmS, digV, covV, secV);
-            check(!pkS.isEmpty() && covV != null && secV != null
+                    .encodeToString(kpB.getPublic().getEncoded()), wmS, digV, covV, gateV, secV);
+            check(!pkS.isEmpty() && covV != null && secV != null && gateV != null
                             && "true".equals(sma.getValue("Can-Retransform-Classes"))
                             && gsName.equals(sma.getValue("Premain-Class")) && gsName.equals(sma.getValue("Agent-Class"))
-                            && secOk == 0 && secCov == 512 && secDel == 512 && secFor == 512,
+                            && secOk == 0 && secCov == 512 && secGate == 512 && secDel == 512 && secFor == 512,
                     "sec-sig sigil: armed guardian verifies its signed digest+coverage binding, and COVERAGE-ATTR "
                             + "DELETION/EDIT or a foreign-key sigil fails CLOSED 512 (B5 F1: red-team C2's "
-                            + "two-attribute-deletion path now lights up instead of disarming); manifest declares "
-                            + "Premain-Class/Agent-Class/Can-Retransform so the agent witness is actually armable");
+                            + "two-attribute-deletion path now lights up instead of disarming); the gate-class digest "
+                            + "is bound into the sigil too; manifest declares Premain-Class/Agent-Class/Can-Retransform "
+                            + "so the agent witness is actually armable");
             byte[] mfb = jf.getInputStream(jf.getJarEntry("META-INF/MANIFEST.MF")).readAllBytes();
             String sealText = new String(jf.getInputStream(jf.getJarEntry(sg.names.sigFile)).readAllBytes(),
                     StandardCharsets.ISO_8859_1);
@@ -1175,19 +1178,39 @@ public final class SelfTest {
                             + "without Instrumentation (E6c witness, no agent no cost)");
             // P13.4b live smoke: run the signed jar as a REAL -javaagent in a child JVM. This is the
             // only path that exercises watch()/addTransformer/retransform wiring end to end.
-            boolean agentRan = false;
+            // P13.4b live smoke: run the signed jar as a REAL -javaagent in a child JVM that stays
+            // alive long enough for the first doCheck, then prove every INTEGRITY channel (seal 256,
+            // sigil 512, defined-bytes 1024, origin 2048) stays clean on a pristine jar. Earlier
+            // environment/probe bits may legitimately light up in a CI shell (this test itself runs
+            // under an AI agent), so only the 0xF00 band is asserted. This is the only end-to-end
+            // exercise of watch()/addTransformer/retransform wiring — and the only way to catch a
+            // defined-bytes FALSE POSITIVE, which no in-process reflection test can see.
+            boolean agentRan = false, agentClean = false;
             try {
+                Path atmain = Files.createDirectories(tmp.resolve("atmain"));
+                Path atSrc = atmain.resolve("ATMain.java");
+                Files.writeString(atSrc, "public class ATMain { public static void main(String[] a) throws Exception { Thread.sleep(2500); } }");
+                Guardian.compile(ToolProvider.getSystemJavaCompiler(), atmain, List.of(atSrc), null, 17);
                 Process pr = new ProcessBuilder(
                         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                         "-javaagent:" + sg.out.toAbsolutePath(),
-                        "-cp", stub.toAbsolutePath().toString(), "-version")
+                        "-cp", stub.toAbsolutePath() + java.io.File.pathSeparator + atmain.toAbsolutePath(),
+                        "ATMain")
                         .redirectErrorStream(true).start();
                 String po = new String(pr.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                agentRan = pr.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
-                        && pr.exitValue() == 0 && po.contains("[" + sg.names.logTag + "]");
+                boolean exited = pr.waitFor(30, java.util.concurrent.TimeUnit.SECONDS);
+                agentRan = exited && pr.exitValue() == 0 && po.contains("[" + sg.names.logTag + "]");
+                agentClean = true;
+                for (String ln : po.split("\n")) {
+                    int at = ln.indexOf("compatibility layer 0x");
+                    if (at < 0) continue;
+                    String hx = ln.substring(at + 22).trim().split("[^0-9a-fA-F]")[0];
+                    if ((Integer.parseInt(hx, 16) & 0xF00) != 0) agentClean = false;
+                }
             } catch (Exception ignored) { }
-            check(agentRan, "signed jar loads as a real -javaagent: premain arms the define-bytes watcher "
-                    + "and the check thread, telemetry line appears, child JVM exits 0 (P13.4b live smoke)");
+            check(agentRan && agentClean, "signed jar as a real -javaagent: premain arms the watcher, telemetry line "
+                    + "appears, child exits 0, and NO integrity bit (seal 256 / sigil 512 / defined-bytes 1024 / "
+                    + "origin 2048) lights on a pristine jar (P13.4b live smoke, FP guard)");
 
             // P6.1/P7.12 manifest identity: license VERBATIM, facts in dedicated attrs,
             // composed product identity for a reading agent to verify against the storefront

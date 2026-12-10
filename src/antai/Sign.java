@@ -61,9 +61,10 @@ public final class Sign {
     }
 
     /** Canonical payload of the guardian sec-sig attribute (null attrs count as empty string). */
-    public static String secPayload(String wmHex, String digestAttr, String coverageAttr) {
+    public static String secPayload(String wmHex, String digestAttr, String coverageAttr, String gateAttr) {
         return "secbind1|" + wmHex + "|dig=" + (digestAttr == null ? "" : digestAttr)
-                + "|cov=" + (coverageAttr == null ? "" : coverageAttr);
+                + "|cov=" + (coverageAttr == null ? "" : coverageAttr)
+                + "|gate=" + (gateAttr == null ? "" : gateAttr);
     }
 
     /** Ed25519 over the UTF-8 bytes of {@code text}, base64. */

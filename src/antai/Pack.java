@@ -173,6 +173,7 @@ public final class Pack {
         List<ClassNode> finalNodes = new ArrayList<>();
         String guardianInternal = null, gateInternal = null;
         String guardianDigest = null;   // P9.3: SHA-256 of the final guardian class, sealed into the manifest
+        String gateDigest = null;       // P13.4b v2: same for the gate class (define-time witness)
         // hook channels: fabric entrypoint in fabric.mod.json, or Main-Class delegation in the manifest.
         // --no-fabric / --no-classload disable the respective channel; --no-manifest kills both (guardian off in finish()).
         boolean fabricHook = isFabric && !cfg.noFabric;
@@ -214,6 +215,12 @@ public final class Pack {
                 }
                 JarIO.Entry ge = jar.find(guardianInternal + ".class");
                 if (ge != null) guardianDigest = sha256Hex(ge.data);
+                // P13.4b v2: the gate class is the one generated class that loads AFTER the agent
+                // arms its transformer, so its define-time bytes are observable; sealing its digest
+                // gives definedFlags() a raw-vs-sealed comparison that no legit transformer (mixin)
+                // ever invalidates — AntAI's own classes are never mixin targets.
+                JarIO.Entry gtE = jar.find(gateInternal + ".class");
+                if (gtE != null) gateDigest = sha256Hex(gtE.data);
                 if (fabricHook) weaveFabricEntrypoint(fabricJson, fjEnt, guardianInternal, wm, cfg);
                 if (delegateHook) {
                     manifest.getMainAttributes().putValue(cfg.names.attrHeader + "Original-Main", origMain);
@@ -337,6 +344,7 @@ public final class Pack {
         a.putValue(H + "Contact", oneLine(corpus.contact()));
         if (guardianDigest != null) {
             a.putValue(H + "Guardian-Digest", guardianDigest);
+            if (gateDigest != null) a.putValue(H + "Guardian-Gate", gateDigest);
             // P13.4b: declare the agent channels the guardian class actually implements. Without
             // these attributes the JVM refuses -javaagent:<jar>, so the define-bytes witness
             // (bit 1024) was unreachable in the field; with them, premain/agentmain arm it.
@@ -404,7 +412,7 @@ public final class Pack {
             if (cfg.signingKey != null) {
                 try {
                     String payload = Sign.secPayload(wm.hex(), guardianDigest,
-                            cov.length() > 0 ? cov.toString() : null);
+                            cov.length() > 0 ? cov.toString() : null, gateDigest);
                     a.putValue(H + "Guardian-Secsig", Sign.signText(cfg.signingKey, payload));
                 } catch (Exception e) {
                     Log.warn("guardian sec-sig skipped: " + e.getMessage()

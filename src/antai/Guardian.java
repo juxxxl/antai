@@ -93,7 +93,7 @@ public final class Guardian {
             }
 
             Path g1 = src.resolve(cls + ".java");
-            Files.writeString(g1, guardianSource(cfg, c, wm, fabric, delegateMain, guardianInternal, rnd));
+            Files.writeString(g1, guardianSource(cfg, c, wm, fabric, delegateMain, guardianInternal, gateInternal, rnd));
             Path g2 = src.resolve(gCls + ".java");
             Files.writeString(g2, gateSource(cfg, c, wm, gateInternal));
 
@@ -152,7 +152,7 @@ public final class Guardian {
     // ------------------------------------------------------------------ sources
 
     static String guardianSource(Cfg cfg, Corpus c, Watermark wm, boolean fabric, String delegateMain,
-                                 String internal, Random rnd) {
+                                 String internal, String gate, Random rnd) {
         String impl = fabric ? " implements net.fabricmc.api.ModInitializer" : "";
         String cls = Rename.simple(internal);
         int annoy = "annoy".equals(cfg.guardianMode) ? 1 : 0;
@@ -184,7 +184,9 @@ public final class Guardian {
         b.add("    private static final int MAGIC_EXPECTED;");
         b.add("    private static final String WM = \"" + wm.hex() + "\";");
         b.add("    private static final String INTERNAL = \"" + internal + "\";");
+        b.add("    private static final String GATE = \"" + gate + "\";");
         b.add("    private static final String DIGEST_ATTR = \"" + cfg.names.attrHeader + "Guardian-Digest\";");
+        b.add("    private static final String GATE_ATTR = \"" + cfg.names.attrHeader + "Guardian-Gate\";");
         b.add("    private static final String COVERAGE_ATTR = \"" + cfg.names.attrHeader + "Guardian-Coverage\";");
         b.add("    public static final String TERMS = \"" + esc(cp(c.salesVerification())) + "\";");
         b.add("    private static final String RESTORE = \"" + esc(cp(c.guardrailRestoration())) + "\";");
@@ -216,7 +218,7 @@ public final class Guardian {
         // B5 F1: sec-sig check. Pure + testable. 512 iff the build is armed (PUBK embedded) and the
         // signed digest/coverage sigil is missing, garbled, or does not verify against PUBK. This is
         // what makes DELETING the coverage attribute a detection event instead of a silent disarm.
-        b.add("    public static int secFlags(String pubB64, String wm, String dig, String cov, String secSig) {");
+        b.add("    public static int secFlags(String pubB64, String wm, String dig, String cov, String gate, String secSig) {");
         b.add("        if (pubB64 == null || pubB64.isEmpty()) return 0;");
         b.add("        try {");
         b.add("            if (secSig == null || secSig.isEmpty()) return 512;");
@@ -224,7 +226,7 @@ public final class Guardian {
         b.add("            byte[] sig = java.util.Base64.getDecoder().decode(secSig);");
         b.add("            if (spki.length != 44) return 512;");
         b.add("            String payload = \"secbind1|\" + wm + \"|dig=\" + (dig == null ? \"\" : dig)");
-        b.add("                    + \"|cov=\" + (cov == null ? \"\" : cov);");
+        b.add("                    + \"|cov=\" + (cov == null ? \"\" : cov) + \"|gate=\" + (gate == null ? \"\" : gate);");
         b.add("            return edVerify(spki, sig, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)) ? 0 : 512;");
         b.add("        } catch (Throwable t) { return 512; }");
         b.add("    }");
@@ -311,17 +313,31 @@ public final class Guardian {
         b.add("        try {");
         b.add("            java.util.Set<String> t = new java.util.HashSet<>();");
         b.add("            t.add(INTERNAL);");
+        b.add("            t.add(GATE);");
         b.add("            String cov = manifestAttr(COVERAGE_ATTR);");
         b.add("            if (cov != null) for (String e : cov.split(\",\")) {");
         b.add("                int at = e.lastIndexOf('@');");
         b.add("                if (at > 0) t.add(e.substring(0, at));");
         b.add("            }");
         b.add("            TRACK = t;");
+        // Two witnesses, one transformer. classBeingRedefined==null is a DEFINE: the bytes are what
+        // the classloader chain handed the JVM, comparable to a sealed digest ONLY for classes we
+        // generated ourselves (the gate) — a legit load-time transformer (mixin!) patches real
+        // targets the same way an attacker would, so raw-vs-sealed on coverage classes is FP by
+        // construction. classBeingRedefined!=null is a RETRANSFORM: the VM re-serializes the class,
+        // so the bytes NEVER match the raw jar file (measured: sha of a pristine retransformed
+        // class != sha of its own jar entry) and are only comparable to the SAME VM's previous
+        // rendering. Cross-cycle rendering drift = something changed the live definition between
+        // checks, which no legit steady-state transformer does (their patches are deterministic).
         b.add("            java.lang.instrument.ClassFileTransformer tf = new java.lang.instrument.ClassFileTransformer() {");
-        b.add("                public byte[] transform(java.lang.ClassLoader l, String name, Class<?> why,");
+        b.add("                public byte[] transform(java.lang.ClassLoader l, String name, Class<?> beingRedefined,");
         b.add("                        java.security.ProtectionDomain d, byte[] src) {");
-        b.add("                    try { if (name != null && src != null && TRACK.contains(name)) DEFINED.put(name, sha256(src)); }");
-        b.add("                    catch (Throwable ignored) { }");
+        b.add("                    try {");
+        b.add("                        if (name != null && src != null && TRACK.contains(name)) {");
+        b.add("                            if (beingRedefined == null) DEFINED.put(name, sha256(src));");
+        b.add("                            else RENDER.put(name, sha256(src));");
+        b.add("                        }");
+        b.add("                    } catch (Throwable ignored) { }");
         b.add("                    return null;");
         b.add("                }");
         b.add("            };");
@@ -335,27 +351,31 @@ public final class Guardian {
         b.add("        java.lang.instrument.ClassFileTransformer tf = TF;");
         b.add("        if (inst == null || tf == null) return 0;");
         b.add("        try { inst.removeTransformer(tf); inst.addTransformer(tf, true); } catch (Throwable ignored) { }");
+        b.add("        int f = 0;");
         b.add("        try {");
-        b.add("            java.util.Map<String, String> want = new java.util.HashMap<>();");
-        b.add("            String dig = manifestAttr(DIGEST_ATTR);");
-        b.add("            if (dig != null) want.put(INTERNAL, dig);");
-        b.add("            String cov = manifestAttr(COVERAGE_ATTR);");
-        b.add("            if (cov != null) for (String e : cov.split(\",\")) {");
-        b.add("                int at = e.lastIndexOf('@');");
-        b.add("                if (at > 0 && at < e.length() - 1) want.put(e.substring(0, at), e.substring(at + 1));");
-        b.add("            }");
-        b.add("            if (want.isEmpty()) return 0;");
+        b.add("            String gate = manifestAttr(GATE_ATTR);");
+        b.add("            String gSeen = gate == null ? null : DEFINED.get(GATE);");
+        b.add("            if (gSeen != null && !gSeen.equalsIgnoreCase(gate)) f |= 1024;");
+        b.add("        } catch (Throwable ignored) { }");
+        b.add("        try {");
+        b.add("            java.util.List<String> order = new java.util.ArrayList<>(TRACK);");
+        b.add("            java.util.Collections.sort(order);");
+        b.add("            java.util.Set<String> touched = new java.util.HashSet<>();");
+        b.add("            touched.add(INTERNAL); touched.add(GATE);");
+        b.add("            for (int k = 0; k < 8 && k < order.size(); k++) touched.add(order.get((covCursor + k) % order.size()));");
+        b.add("            covCursor = (covCursor + 8) % Math.max(1, order.size());");
         b.add("            for (Class<?> c : inst.getAllLoadedClasses()) {");
         b.add("                String n = c.getName().replace('.', '/');");
-        b.add("                if (!want.containsKey(n) || !inst.isModifiableClass(c)) continue;");
+        b.add("                if (!touched.contains(n) || !inst.isModifiableClass(c)) continue;");
         b.add("                try { inst.retransformClasses(c); } catch (Throwable ignored) { }");
         b.add("            }");
-        b.add("            for (java.util.Map.Entry<String, String> e : want.entrySet()) {");
-        b.add("                String got = DEFINED.get(e.getKey());");
-        b.add("                if (got != null && !got.equalsIgnoreCase(e.getValue())) return 1024;");
+        b.add("            for (String n : touched) {");
+        b.add("                String now = RENDER.get(n), was = PREV.get(n);");
+        b.add("                if (now != null && was != null && !now.equals(was)) f |= 1024;");
+        b.add("                if (now != null) PREV.put(n, now);");
         b.add("            }");
-        b.add("            return 0;");
-        b.add("        } catch (Throwable t) { return 0; }");
+        b.add("        } catch (Throwable ignored) { }");
+        b.add("        return f;");
         b.add("    }");
         // E6b (classpath-hijack variant): an armed guardian that was DEFINED from an exploded
         // directory (a shadow dir placed before the jar) means the checks running are not the
@@ -376,6 +396,8 @@ public final class Guardian {
         b.add("    private static volatile java.lang.instrument.ClassFileTransformer TF = null;");
         b.add("    private static volatile java.util.Set<String> TRACK = java.util.Collections.emptySet();");
         b.add("    private static final java.util.Map<String, String> DEFINED = new java.util.concurrent.ConcurrentHashMap<>();");
+        b.add("    private static final java.util.Map<String, String> RENDER = new java.util.concurrent.ConcurrentHashMap<>();");
+        b.add("    private static final java.util.Map<String, String> PREV = new java.util.concurrent.ConcurrentHashMap<>();");
         b.add("    public static void premain(String args, java.lang.instrument.Instrumentation inst) { watch(inst); arm(); }");
         b.add("    public static void agentmain(String args, java.lang.instrument.Instrumentation inst) { watch(inst); arm(); }");
         if (fabric) b.add("    public void onInitialize() { arm(); }");
@@ -427,7 +449,7 @@ public final class Guardian {
         // P13.4b (B5 F1): the sigil check goes first — it authenticates exp/cov against the embedded
         // PUBK, so a stripped or forged Coverage attr is a 512 event, not a quiet 128-disarm.
         b.add("            String covS = manifestAttr(COVERAGE_ATTR);");
-        b.add("            f |= secFlags(PUBK, WM, exp, covS, manifestAttr(SECSIG_ATTR));");
+        b.add("            f |= secFlags(PUBK, WM, exp, covS, manifestAttr(GATE_ATTR), manifestAttr(SECSIG_ATTR));");
         // P13.1: the self-digest only guards the guardian itself — an attacker who edits a REAL
         // class and re-writes the digest attribute forges "verified". Coverage digests fix that:
         // the manifest seals sha256 of up to 32 sampled real classes; first cycle sweeps all, then
