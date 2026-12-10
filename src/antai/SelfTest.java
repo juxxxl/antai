@@ -1479,6 +1479,35 @@ public final class SelfTest {
         int arcBad = Release.audit(ac, auditBad);
         check(arc == 0, "audit passes an intact release directory (ledger == disk)");
         check(arcBad == 1, "audit catches a swapped artifact whose sha256 no longer matches the private ledger");
+        // P13.5b: audit verifies the Ed25519 seal itself, not just ledger sha256 — a repack with a
+        // foreign key plus regenerated ledger would otherwise pass a sha-only audit.
+        Path sBatchDir = tmp.resolve("batch-signed");
+        Cfg sb = new Cfg();
+        sb.owner = "juxxl"; sb.site = "juxxl.dev"; sb.secret = "selftest-secret-not-the-default";
+        sb.profile = "soft"; sb.date = "2026-01-01"; sb.quiet = true; sb.signingKey = priv;
+        int sbrc;
+        try { Log.quiet = true; sbrc = Batch.run(sb, plain, rcsv, sBatchDir); } finally { Log.quiet = pqb; }
+        int sArc = Release.audit(ac, sBatchDir);
+        Cfg acPin = new Cfg();
+        acPin.secret = "selftest-secret-not-the-default"; acPin.setExplicit("secret");
+        acPin.expectFp = "0011223344556677";                       // a key nobody authorized
+        int sArcPin = Release.audit(acPin, sBatchDir);
+        Path flipDir = tmp.resolve("batch-signed-flip");
+        Files.createDirectories(flipDir);
+        try (var ws = Files.list(sBatchDir)) {
+            for (Path p : (Iterable<Path>) ws::iterator)
+                Files.copy(p, flipDir.resolve(p.getFileName()));
+        }
+        @SuppressWarnings("unchecked")
+        java.util.Map<String, Object> flipLed = (java.util.Map<String, Object>)
+                JsonLite.parse(Files.readString(flipDir.resolve("ledger.json")));
+        for (Object o : (java.util.List<?>) flipLed.get("recipients"))
+                ((java.util.Map<String, Object>) o).put("signed", false);
+        Files.writeString(flipDir.resolve("ledger.json"), JsonLite.write(flipLed));
+        int sArcFlip = Release.audit(ac, flipDir);
+        check(sbrc == 0 && sArc == 0 && sArcPin == 1 && sArcFlip == 1,
+                "audit verifies the embedded seal (signed release intact), fails a wrong --expect-fp pin "
+                        + "(SIGNATURE-INVALID) and an UNEXPECTED-SEAL vs a downgraded ledger (rc=" + sArc + "/" + sArcPin + "/" + sArcFlip + ")");
 
         // P6.5 gui smoke: loopback server, one-time rotating tokens, embedded page, in-process pack
         Gui gui = Gui.start(0, false);

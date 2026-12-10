@@ -1,6 +1,8 @@
 package antai;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -96,6 +98,25 @@ public final class Release {
                         else if (!Watermark.verifyRecipient(jf.getComment(), cfg.secret, id))
                             problems.append(" RECIPIENT-BIND-BROKEN");
                     }
+                    // The docstring promised the signature check: verify the embedded seal for
+                    // every artifact, honoring --signing-key/--expect-fp when supplied. A sha256
+                    // in the ledger only proves the file matches the ledger; it does not prove the
+                    // build carries the LICENSOR's crypto — a repack with a different key and a
+                    // regenerated ledger would otherwise audit clean.
+                    Object sgn = e.get("signed");
+                    boolean expectSigned = sgn == null || Boolean.TRUE.equals(sgn)
+                            || "true".equalsIgnoreCase(String.valueOf(sgn));
+                    ByteArrayOutputStream vb = new ByteArrayOutputStream();
+                    PrintStream vOld = System.out;
+                    int vrc;
+                    try {
+                        System.setOut(new PrintStream(vb, true, StandardCharsets.UTF_8));
+                        vrc = Sign.verify(jar, cfg.signingKey, cfg.expectFp);
+                    } finally { System.setOut(vOld); }
+                    String vrep = vb.toString(StandardCharsets.UTF_8);
+                    boolean noSeal = vrep.contains("no AntAI build signature");
+                    if (expectSigned && vrc != 0) problems.append(" SIGNATURE-INVALID — ").append(verifyProblem(vrep));
+                    else if (!expectSigned && !noSeal) problems.append(" UNEXPECTED-SEAL on an unsigned ledger entry");
                 } catch (IOException ex) {
                     problems.append(" ERROR: ").append(ex.getMessage());
                 }
@@ -107,6 +128,16 @@ public final class Release {
         System.out.println("audit: " + (bad == 0 ? "release intact — every artifact matches its ledger record"
                 : bad + " of " + recs.size() + " artifacts failed audit"));
         return bad == 0 ? 0 : 1;
+    }
+
+    /** Compact one-line diagnosis out of a captured Sign.verify report, for ledger problem lines. */
+    static String verifyProblem(String report) {
+        for (String ln : report.split("\n")) {
+            String s = ln.trim();
+            if (s.startsWith("verify: FAIL")) return s;
+            if (s.contains("UNPINNED KEY")) return s;
+        }
+        return "verify rc!=0";
     }
 
     private Release() { }
