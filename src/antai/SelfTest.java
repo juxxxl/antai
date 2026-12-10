@@ -1493,7 +1493,9 @@ public final class SelfTest {
                     java.net.http.HttpResponse.BodyHandlers.ofString());
             String t2 = boot.headers().firstValue("X-New-Token").orElse("");
             check(boot.statusCode() == 200 && boot.body().contains("<html") && !t2.isEmpty()
-                    && !t2.equals(gui.bootToken()), "gui serves the page on the boot token and rotates it (rc=" + boot.statusCode() + ")");
+                    && !t2.equals(gui.bootToken())
+                    && !boot.body().contains("__VERSION__") && boot.body().contains(Main.versionString()),
+                    "gui serves the page on the boot token and rotates it, and injects the real version badge server-side (rc=" + boot.statusCode() + ")");
             String bootTok = URI.create(gui.url()).getQuery().substring(6);
             java.net.http.HttpResponse<String> replay = hc.send(
                     java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/?token=" + bootTok))
@@ -1535,7 +1537,17 @@ public final class SelfTest {
                     java.net.http.HttpResponse.BodyHandlers.ofString());
             check(vf.statusCode() == 200 && vf.body().contains("\"rc\":") && vf.body().contains("report"),
                     "gui /api/verify runs signature verification in-process and reports it");
-            String t6 = vf.headers().firstValue("X-New-Token").orElse("");
+            String t6p = vf.headers().firstValue("X-New-Token").orElse("");
+            java.net.http.HttpResponse<String> vp = hc.send(
+                    java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/verify?token=" + t6p))
+                            .header("Content-Type", "application/json")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"in\":\"" + tmp.resolve("gui-out.jar")
+                                    + "\",\"pin\":\"0011223344556677\"}")).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            check(vp.statusCode() == 200 && vp.body().contains("\"rc\":2") && vp.body().contains("\"ok\":false")
+                    && vp.body().contains("no AntAI build signature"),
+                    "gui /api/verify honors the fingerprint pin: pinning an unsigned build fails CLOSED rc=2, same contract as CLI --expect-fp");
+            String t6 = vp.headers().firstValue("X-New-Token").orElse("");
             java.net.http.HttpResponse<String> dc = hc.send(
                     java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gui.port() + "/api/decode?token=" + t6))
                             .header("Content-Type", "application/json")

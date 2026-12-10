@@ -121,7 +121,8 @@ public final class Gui {
             String next = issue();               // every answered request carries forward a fresh token
             x.getResponseHeaders().set("X-New-Token", next);
             switch (path) {
-                case "/" -> send(x, 200, "text/html; charset=utf-8", PAGE.replace("__TOKEN__", next));
+                case "/" -> send(x, 200, "text/html; charset=utf-8",
+                        PAGE.replace("__TOKEN__", next).replace("__VERSION__", Main.versionString()));
                 case "/api/scan" -> send(x, 200, "application/json; charset=utf-8", apiScan(x));
                 case "/api/pack" -> send(x, 200, "application/json; charset=utf-8", apiPack(x));
                 case "/api/batch" -> send(x, 200, "application/json; charset=utf-8", apiBatch(x));
@@ -206,12 +207,17 @@ public final class Gui {
         Path in = Path.of(String.valueOf(req.get("in")));
         Object k = req.get("key");
         Path key = (k == null || String.valueOf(k).isBlank()) ? null : Path.of(String.valueOf(k));
+        // P13.5: optional key-fingerprint pin, same contract as CLI --expect-fp: the verdict is
+        // PINNED only when the embedded key matches; anything else (foreign key, unsigned jar)
+        // fails closed with rc=2.
+        Object pn = req.get("pin");
+        String pin = (pn == null) ? null : String.valueOf(pn).trim();
         ByteArrayOutputStream cap = new ByteArrayOutputStream();
         PrintStream old = System.out;
         int rc;
         try {
             System.setOut(new PrintStream(cap, true, StandardCharsets.UTF_8));
-            rc = Sign.verify(in, key);
+            rc = (pin == null || pin.isEmpty()) ? Sign.verify(in, key) : Sign.verify(in, key, pin);
         } catch (Exception e) {
             throw new IOException("verify failed: " + e.getMessage(), e);
         } finally { System.setOut(old); }
@@ -446,7 +452,8 @@ summary{cursor:pointer;color:var(--dim);font-size:12px;letter-spacing:.06em;text
 <pre id="scanlog">—</pre></section>
 <section><h2>signature verify</h2>
 <div class="row"><input id="vkey" placeholder="signing key PEM (optional — public key is in the jar)" style="flex:1">
-<button class="sec" id="verify">Verify</button></div><pre id="vlog">—</pre></section>
+<button class="sec" id="verify">Verify</button></div>
+<div class="row" style="margin-top:8px"><input id="vpin" placeholder="key fingerprint pin, hex (optional — verdict becomes PINNED only if that key signed the jar)" style="flex:1"></div><pre id="vlog">—</pre></section>
 <section><h2>watermark decode / attribution</h2>
 <div class="grid"><div><label>secret</label><input id="dsecret" type="password" autocomplete="off"></div>
 <div><label>recipient candidate (optional)</label><input id="drecipient"></div></div>
@@ -550,14 +557,14 @@ $("scan").onclick = async () => { const inp=$("iin").value.trim(); if(!inp){$("s
     if(j.ok){ $("gauge").style.width=j.score+"%"; $("scanval").textContent="friction "+j.score+"/100"; $("scanval").className="hint ok"; }
   }catch(e){ $("scanval").textContent="failed: "+e; $("scanval").className="hint err"; } };
 $("verify").onclick = async () => { const inp=$("iin").value.trim(); if(!inp){$("vlog").textContent="set a jar path";return;}
-  try{ const j=await call("/api/verify",{in:inp,key:$("vkey").value.trim()});
+  try{ const j=await call("/api/verify",{in:inp,key:$("vkey").value.trim(),pin:$("vpin").value.trim()});
     $("vlog").textContent=j.report||j.error; $("vlog").className=j.ok?"ok":"err";
   }catch(e){ $("vlog").textContent="failed: "+e; } };
 $("decode").onclick = async () => { const inp=$("iin").value.trim(); if(!inp){$("dlog").textContent="set a jar path";return;}
   try{ const j=await call("/api/decode",{in:inp,secret:$("dsecret").value,recipient:$("drecipient").value.trim()});
     $("dlog").textContent=j.report||j.error;
   }catch(e){ $("dlog").textContent="failed: "+e; } };
-$("ver").textContent = "v" + (document.title?"":"");
+$("ver").textContent = "__VERSION__";
 </script></body></html>
 """;
 }
