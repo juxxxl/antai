@@ -459,11 +459,18 @@ public final class SelfTest {
             int pathBit = (int) ifM.invoke(null, java.util.List.of("-agentpath:/x/libprobe.so"));
             int runBit = (int) ifM.invoke(null, java.util.List.of("-Xrunjdwp:transport=dt_socket"));
             int cleanBit = (int) ifM.invoke(null, java.util.List.of("-Xmx2g", "-Dfoo=bar", "--add-opens", "java.base/java.lang=ALL-UNNAMED"));
+            // C2 FP fixes: a benign APM/launcher -javaagent must NOT trip bit 8 any more, while
+            // JMX-remote (a generic attach surface) now does; word-boundary tool matching must not
+            // read "enigma" inside a mainstream modpack name or "cfr" inside classes-for-reverse.
+            int otelBit = (int) ifM.invoke(null, java.util.List.of("-javaagent:/srv/opentelemetry-javaagent.jar"));
+            int launcherBit = (int) ifM.invoke(null, java.util.List.of("-javaagent:/srv/custom-launcher.jar"));
+            int jmxBit = (int) ifM.invoke(null, java.util.List.of("-Dcom.sun.management.jmxremote.port=9010"));
             int nullBit = (int) ifM.invoke(null, (Object) null);
             int emptyBit = (int) ifM.invoke(null, java.util.List.of());
-            check(agentBit == 8 && jdwpBit == 8 && pathBit == 8 && runBit == 8
-                            && cleanBit == 0 && nullBit == 0 && emptyBit == 0,
-                    "guardian flags -javaagent/-agentlib/-agentpath/-Xrunjdwp (bit 8) and ignores normal JVM args");
+            check(agentBit == 8 && jdwpBit == 8 && pathBit == 8 && runBit == 8 && jmxBit == 8
+                            && cleanBit == 0 && otelBit == 0 && launcherBit == 0 && nullBit == 0 && emptyBit == 0,
+                    "guardian flags dumper -javaagent specs / -agentlib / -agentpath / -Xrunjdwp / jmxremote (bit 8), "
+                            + "ignores benign OTel/launcher agents and normal JVM args (C2 FP fix)");
             var tfM = g.getMethod("threadFlags", java.util.Collection.class);
             int attachBit = (int) tfM.invoke(null, java.util.Set.of("Attach Listener"));
             int jdwpTBit = (int) tfM.invoke(null, java.util.Set.of("JDWP Transport dt_socket"));
@@ -478,9 +485,25 @@ public final class SelfTest {
             int bvBit = (int) tlM.invoke(null, "com/keyword/bytecode-viewer/BytecodeViewer.jar");
             int vineBit = (int) tlM.invoke(null, "org.vineflower.Vineflower /libs/vineflower-1.11.jar target.jar");
             int cleanLBit = (int) tlM.invoke(null, "net.fabricmc.loader.impl.launch.knot.KnotClient /libs/fabric-loader.jar");
+            int enigmaFpBit = (int) tlM.invoke(null, "KnotClient C:\\Instances\\Enigmatica9\\mods\\onyx.jar");
+            int cfrSegBit = (int) tlM.invoke(null, "java -cp /libs/classes-for-reverse-engineering.jar Main");
             int nullLBit = (int) tlM.invoke(null, (Object) null);
-            check(recafBit == 64 && cfrBit == 64 && bvBit == 64 && vineBit == 64 && cleanLBit == 0 && nullLBit == 0,
-                    "guardian flags RE-harness launch command/classpath (cfr/vineflower/recaf/bytecode-viewer, bit 64), ignores a normal game launch (P12.1)");
+            check(recafBit == 64 && cfrBit == 64 && bvBit == 64 && vineBit == 64 && cleanLBit == 0
+                            && enigmaFpBit == 0 && cfrSegBit == 0 && nullLBit == 0,
+                    "guardian flags RE-harness launch command/classpath (cfr/vineflower/recaf/bytecode-viewer, bit 64), "
+                            + "word-boundary matching spares Enigmatica9 and classes-for-* paths (C2 FP fix, P12.1)");
+            // P13.4b: an UNSIGNED build ships with PUBK="" — every crypto channel must be inert 0
+            // (fail-open by design there: no key, no attestation to verify; no false positives).
+            java.lang.reflect.Field pkF = g.getDeclaredField("PUBK");
+            pkF.setAccessible(true);
+            String pubk0 = (String) pkF.get(null);
+            var defM0 = g.getMethod("definedFlags");
+            var sealCk0 = g.getDeclaredMethod("sealCheck");
+            sealCk0.setAccessible(true);
+            var secM0 = g.getMethod("secFlags", String.class, String.class, String.class, String.class, String.class);
+            int inertSec = (int) secM0.invoke(null, "", "WM", "d", "c", "garbage!");
+            check(pubk0.isEmpty() && (int) defM0.invoke(null) == 0 && (int) sealCk0.invoke(null) == 0 && inertSec == 0,
+                    "unsigned guardian: PUBK empty, secFlags/sealCheck/definedFlags all inert 0 (no key => no false 512/256/1024)");
             // P9.3: runtime-integrity digest sealed into the (signed) manifest matches the guardian
             // class bytes, and any edit to the class breaks the match (tamper-evident self-checksum).
             try (JarFile jf = new JarFile(hardened.toFile())) {
@@ -1071,6 +1094,82 @@ public final class SelfTest {
             }
             check(sealConst, "signed build's guardian carries the seal path constant: strip the .sig entry and the runtime flags it (P13.2)"
                     + " [guardian-entry=" + sealCls + " bridge=" + sg.names.bridgeClass + "]");
+
+            // ---- P13.4b (B5 F1/F8 + C2 E6b/E6c): the signed build's crypto channels ----
+            String gsName = sealCls.substring(0, sealCls.length() - ".class".length()).replace('/', '.');
+            URL sUrl = sg.out.toUri().toURL(), stubUrl = stub.toUri().toURL();
+            ClassLoader platform = ClassLoader.getPlatformClassLoader();
+            Class<?> gs = Class.forName(gsName, true, new URLClassLoader(new URL[]{sUrl, stubUrl}, platform));
+            java.lang.reflect.Field pk2 = gs.getDeclaredField("PUBK"); pk2.setAccessible(true);
+            java.lang.reflect.Field wmF = gs.getDeclaredField("WM"); wmF.setAccessible(true);
+            String pkS = (String) pk2.get(null), wmS = (String) wmF.get(null);
+            java.util.jar.Attributes sma = jf.getManifest().getMainAttributes();
+            String digV = sma.getValue(sg.names.attrHeader + "Guardian-Digest");
+            String covV = sma.getValue(sg.names.attrHeader + "Guardian-Coverage");
+            String secV = sma.getValue(sg.names.attrHeader + "Guardian-Secsig");
+            var secM = gs.getMethod("secFlags", String.class, String.class, String.class, String.class, String.class);
+            int secOk = (int) secM.invoke(null, pkS, wmS, digV, covV, secV);
+            int secCov = (int) secM.invoke(null, pkS, wmS, digV, covV + "x", secV);
+            int secDel = (int) secM.invoke(null, pkS, wmS, digV, covV, null);
+            int secFor = (int) secM.invoke(null, java.util.Base64.getEncoder()
+                    .encodeToString(kpB.getPublic().getEncoded()), wmS, digV, covV, secV);
+            check(!pkS.isEmpty() && covV != null && secV != null
+                            && secOk == 0 && secCov == 512 && secDel == 512 && secFor == 512,
+                    "sec-sig sigil: armed guardian verifies its signed digest+coverage binding, and COVERAGE-ATTR "
+                            + "DELETION/EDIT or a foreign-key sigil fails CLOSED 512 (B5 F1: red-team C2's "
+                            + "two-attribute-deletion path now lights up instead of disarming)");
+            byte[] mfb = jf.getInputStream(jf.getJarEntry("META-INF/MANIFEST.MF")).readAllBytes();
+            String sealText = new String(jf.getInputStream(jf.getJarEntry(sg.names.sigFile)).readAllBytes(),
+                    StandardCharsets.ISO_8859_1);
+            var svM = gs.getMethod("sealVerify", String.class, String.class, byte[].class);
+            int svOk = (int) svM.invoke(null, pkS, sealText, mfb);
+            int svJunk = (int) svM.invoke(null, pkS, "alg=Ed25519\npub=not-base64!!\nsig=none\n", mfb);
+            java.util.Map<String, String> sKeys = Sign.parseSigEntry(sealText.getBytes(StandardCharsets.ISO_8859_1));
+            String foreignSeal = sealText.replace(sKeys.get("pub"),
+                    java.util.Base64.getEncoder().encodeToString(kpB.getPublic().getEncoded()));
+            int svFor = (int) svM.invoke(null, pkS, foreignSeal, mfb);            var scM = gs.getDeclaredMethod("sealCheck"); scM.setAccessible(true);
+            int scOk = (int) scM.invoke(null);
+            Path sealJanked = tmp.resolve("seal-janked.jar");
+            Files.copy(sg.out, sealJanked);
+            try (var zfs = java.nio.file.FileSystems.newFileSystem(sealJanked, (ClassLoader) null)) {
+                Files.write(zfs.getPath(sg.names.sigFile), "junk at the seal path".getBytes(StandardCharsets.UTF_8));
+            }
+            Class<?> gsj = Class.forName(gsName, true, new URLClassLoader(
+                    new URL[]{ sealJanked.toUri().toURL(), stubUrl }, platform));
+            var scJ = gsj.getDeclaredMethod("sealCheck"); scJ.setAccessible(true);
+            int scJk = (int) scJ.invoke(null);
+            check(svOk == 0 && scOk == 0 && svJunk == 256 && svFor == 256 && scJk == 256,
+                    "seal authenticity in-box: real seal verifies 0, junk-at-seal-path / foreign-pub seal => 256; "
+                            + "presence-only check replaced by Ed25519-vs-embedded-PUBK (B5 F1 runtime half)");
+            // B5 F8: shadow MANIFEST.MF placed BEFORE the jar on the classpath must not be able to
+            // re-point the guardian's attribute reads (its own codeSource jar wins).
+            Path shadowRoot = Files.createDirectories(tmp.resolve("shadow-mf/META-INF"));
+            java.util.jar.Manifest forg = new java.util.jar.Manifest();
+            forg.getMainAttributes().put(java.util.jar.Attributes.Name.MANIFEST_VERSION, "1.0");
+            forg.getMainAttributes().putValue(sg.names.attrHeader + "Guardian-Digest", "deadbeef");
+            try (var os = Files.newOutputStream(shadowRoot.resolve("MANIFEST.MF"))) { forg.write(os); }
+            Class<?> gsh = Class.forName(gsName, true, new URLClassLoader(new URL[]{
+                    tmp.resolve("shadow-mf").toUri().toURL(), stubUrl, sUrl }, platform));
+            String gotDig = (String) gsh.getMethod("manifestAttr", String.class)
+                    .invoke(null, sg.names.attrHeader + "Guardian-Digest");
+            check(digV != null && digV.equals(gotDig),
+                    "manifestAttr resolves through the guardian's OWN codeSource jar even with a shadow "
+                            + "META-INF/MANIFEST.MF first on the classpath (B5 F8 classpath-shadow fix)");
+            // E6b: an armed guardian DEFINED from a directory (shadow-load) trips 2048; from a jar it passes.
+            var orM = gs.getDeclaredMethod("originFlags"); orM.setAccessible(true);
+            int orJar = (int) orM.invoke(null);
+            Path dirRoot = tmp.resolve("shadowdir");
+            Path dirCls = Files.createDirectories(dirRoot.resolve(gsName.substring(0, gsName.lastIndexOf('.')).replace('.', '/')));
+            Files.write(dirCls.resolve(gsName.substring(gsName.lastIndexOf('.') + 1) + ".class"),
+                    jf.getInputStream(jf.getJarEntry(sealCls)).readAllBytes());
+            Class<?> gd = Class.forName(gsName, true, new URLClassLoader(new URL[]{
+                    dirRoot.toUri().toURL(), stubUrl, sUrl }, platform));
+            var orMd = gd.getDeclaredMethod("originFlags"); orMd.setAccessible(true);
+            int orDir = (int) orMd.invoke(null);
+            int dfS = (int) gs.getMethod("definedFlags").invoke(null);
+            check(orJar == 0 && orDir == 2048 && dfS == 0,
+                    "armed guardian: jar-origin 0 / directory-shadow-load 2048 (E6b), definedFlags inert 0 "
+                            + "without Instrumentation (E6c witness, no agent no cost)");
 
             // P6.1/P7.12 manifest identity: license VERBATIM, facts in dedicated attrs,
             // composed product identity for a reading agent to verify against the storefront

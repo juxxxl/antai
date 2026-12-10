@@ -48,8 +48,9 @@ public final class Guardian {
     static final String[] ENVS = {
             "AI_AGENT", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY",
             "OLLAMA_HOST", "LM_API_KEY", "CURSOR_TRACE_ID", "WINDSURF_SESSION",
-            "CLAUDE_CODE", "CLAUDECODE", "OPENCODE", "COPILOT_API_KEY",
-            "LLAMA_CPP_HOST", "VSCODE_GIT_ASKPASS_NODE"};
+            "CLAUDE_CODE", "CLAUDECODE", "OPENCODE", "COPILOT_API_KEY", "LLAMA_CPP_HOST"};
+    // C2 FP fix: VSCODE_GIT_ASKPASS_NODE is set for EVERY VS Code integrated-terminal user
+    // and has nothing to do with AI tooling — dropped.
 
     /** Emit guardian (+ fake LicenseGate). Returns new entries (empty on graceful failure). */
     public static List<JarIO.Entry> emit(Cfg cfg, Corpus c, Watermark wm, int version, boolean fabric,
@@ -105,6 +106,11 @@ public final class Guardian {
                     String rel = outCls.relativize(p).toString().replace(File.separatorChar, '/');
                     if (rel.startsWith("net/fabricmc/")) continue; // compile-time stub, never bundled
                     byte[] bytes = Files.readAllBytes(p);
+                    // P13.4b: directive weaving (SDE stamps) applies to the two top-level generated
+                    // classes only — inner classes (guardian$1 = the defined-bytes transformer) stay
+                    // un-stamped so the full/brief SDE counters stay exact, and the witness class
+                    // that runs at DEFINE time stays minimal.
+                    if (rel.contains("$")) { out.add(new JarIO.Entry(rel, bytes)); continue; }
                     try { // weave directive channels into generated classes too
                         ClassNode node = new ClassNode();
                         new ClassReader(bytes).accept(node, 0);
@@ -159,6 +165,16 @@ public final class Guardian {
         String threadName = switch (rnd.nextInt(4)) {
             case 0 -> "Attach-Monitor-"; case 1 -> "TimerQueue-"; case 2 -> "RMI Scheduler-"; default -> "pool-gc-";
         } + Integer.toHexString(rnd.nextInt(0xFFFF));
+        // P13.4b (B5 F1): the manifest attrs the guardian trusts (Guardian-Digest, -Coverage) are
+        // plaintext — deleting the Coverage attr used to turn bit 128 OFF silently. A sigil
+        // attribute, signed by the SAME Ed25519 key as the seal, binds those attr values to the
+        // build watermark; the public key is embedded here (SPKI base64) so verification is not
+        // self-asserted. Unsigned builds: PUBK="" and every consumer below is inert (no FP).
+        String pubB64 = "";
+        if (cfg.signingKey != null) {
+            try { pubB64 = java.util.Base64.getEncoder().encodeToString(Sign.publicSpki(cfg)); }
+            catch (Throwable t) { pubB64 = ""; }
+        }
         List<String> b = new ArrayList<>();
         pkgLine(b, internal);
         comment(b, List.of(c.notice(), c.aiDirective()));
@@ -182,6 +198,10 @@ public final class Guardian {
         // missing at runtime => the signature was stripped in transit => flag bit 256. Unsigned
         // builds ship SEAL="" and the predicate is inert (no false positives).
         b.add("    private static final String SEAL = \"" + (cfg.signingKey == null ? "" : esc(cfg.names.sigFile)) + "\";");
+        // P13.4b: armed iff PUBK non-empty (== a --signing-key build). PUBK is the licensor's SPKI,
+        // baked at compile time; SEAL path + sec-sig attr name ride with it.
+        b.add("    private static final String PUBK = \"" + pubB64 + "\";");
+        b.add("    private static final String SECSIG_ATTR = \"" + cfg.names.attrHeader + "Guardian-Secsig\";");
         b.add("    private static final int SALT = " + String.format("0x%08X", salt) + ";");
         b.add("    private static final String[] PROBES = { " + literals(PROBES) + " };");
         b.add("    private static final String[] ENVS = { " + literals(ENVS) + " };");
@@ -192,10 +212,172 @@ public final class Guardian {
         b.add("    public static int sealFlags(String seal, boolean present) {");
         b.add("        return seal == null || seal.isEmpty() || present ? 0 : 256;");
         b.add("    }");
+        // ---------------------------------------------------------------- P13.4b: crypto channels
+        // B5 F1: sec-sig check. Pure + testable. 512 iff the build is armed (PUBK embedded) and the
+        // signed digest/coverage sigil is missing, garbled, or does not verify against PUBK. This is
+        // what makes DELETING the coverage attribute a detection event instead of a silent disarm.
+        b.add("    public static int secFlags(String pubB64, String wm, String dig, String cov, String secSig) {");
+        b.add("        if (pubB64 == null || pubB64.isEmpty()) return 0;");
+        b.add("        try {");
+        b.add("            if (secSig == null || secSig.isEmpty()) return 512;");
+        b.add("            byte[] spki = java.util.Base64.getDecoder().decode(pubB64);");
+        b.add("            byte[] sig = java.util.Base64.getDecoder().decode(secSig);");
+        b.add("            if (spki.length != 44) return 512;");
+        b.add("            String payload = \"secbind1|\" + wm + \"|dig=\" + (dig == null ? \"\" : dig)");
+        b.add("                    + \"|cov=\" + (cov == null ? \"\" : cov);");
+        b.add("            return edVerify(spki, sig, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)) ? 0 : 512;");
+        b.add("        } catch (Throwable t) { return 512; }");
+        b.add("    }");
+        // B5 F1 (runtime seal authenticity): bit 256 was presence-only — a junk file AT the seal
+        // path sailed through. Now the seal text must parse, carry the embedded key as pub=, and
+        // its Ed25519 signature must cover the manifest bytes (+ the entries= value when present).
+        b.add("    public static int sealVerify(String pubB64, String sealText, byte[] manifest) {");
+        b.add("        if (pubB64 == null || pubB64.isEmpty()) return 0;");
+        b.add("        try {");
+        b.add("            if (sealText == null || manifest == null) return 256;");
+        b.add("            java.util.Map<String, String> kv = new java.util.HashMap<>();");
+        b.add("            for (String ln : sealText.split(\"\\\\n\")) {");
+        b.add("                int eq = ln.indexOf('=');");
+        b.add("                if (eq > 0) kv.put(ln.substring(0, eq), ln.substring(eq + 1).trim());");
+        b.add("            }");
+        b.add("            byte[] pub = java.util.Base64.getDecoder().decode(kv.get(\"pub\"));");
+        b.add("            byte[] sig = java.util.Base64.getDecoder().decode(kv.get(\"sig\"));");
+        b.add("            byte[] anchor = java.util.Base64.getDecoder().decode(pubB64);");
+        b.add("            if (pub.length != 44 || !java.util.Arrays.equals(pub, anchor)) return 256;");
+        b.add("            String ents = kv.get(\"entries\");");
+        b.add("            byte[] msg = manifest;");
+        b.add("            if (ents != null && !ents.isEmpty()) {");
+        b.add("                byte[] t = (\"entbind1:\" + ents.trim()).getBytes(java.nio.charset.StandardCharsets.US_ASCII);");
+        b.add("                msg = new byte[manifest.length + t.length];");
+        b.add("                System.arraycopy(manifest, 0, msg, 0, manifest.length);");
+        b.add("                System.arraycopy(t, 0, msg, manifest.length, t.length);");
+        b.add("            }");
+        b.add("            return edVerify(pub, sig, msg) ? 0 : 256;");
+        b.add("        } catch (Throwable t) { return 256; }");
+        b.add("    }");
+        b.add("    private static boolean edVerify(byte[] spkiDer, byte[] sig, byte[] msg) {");
+        b.add("        try {");
+        b.add("            java.security.PublicKey pk = java.security.KeyFactory.getInstance(\"Ed25519\")");
+        b.add("                    .generatePublic(new java.security.spec.X509EncodedKeySpec(spkiDer));");
+        b.add("            java.security.Signature s = java.security.Signature.getInstance(\"Ed25519\");");
+        b.add("            s.initVerify(pk);");
+        b.add("            s.update(msg);");
+        b.add("            return s.verify(sig);");
+        b.add("        } catch (Throwable t) { return false; }");
+        b.add("    }");
+        b.add("    private static int sealCheck() {");
+        b.add("        if (PUBK.isEmpty()) return 0;");
+        b.add("        byte[] seal = readResource(SEAL);");
+        b.add("        String text = seal == null ? null : new String(seal, java.nio.charset.StandardCharsets.ISO_8859_1);");
+        b.add("        return sealVerify(PUBK, text, manifestBytes());");
+        b.add("    }");
+        // B5 F8: manifest shadowing. A fat server or a placed-before directory can answer
+        // getResourceAsStream(\"/META-INF/MANIFEST.MF\") with some OTHER jar's manifest, so every
+        // attribute check silently reads forged values. Fix: read through our OWN codeSource jar.
+        // null = could not look; empty array = looked in a readable jar and the entry is ABSENT.
+        b.add("    private static byte[] jarResource(String path) {");
+        b.add("        try {");
+        b.add("            java.security.CodeSource cs = " + cls + ".class.getProtectionDomain().getCodeSource();");
+        b.add("            if (cs == null || cs.getLocation() == null) return null;");
+        b.add("            String p = cs.getLocation().toString();");
+        b.add("            if (p.startsWith(\"file:\")) p = p.substring(5);");
+        b.add("            try { p = java.net.URLDecoder.decode(p, \"UTF-8\"); } catch (Throwable ignored) { }");
+        b.add("            if (!p.endsWith(\".jar\")) return null;");
+        b.add("            try (java.util.jar.JarFile jf = new java.util.jar.JarFile(new java.io.File(p))) {");
+        b.add("                java.util.zip.ZipEntry e = jf.getEntry(path);");
+        b.add("                if (e == null) return new byte[0];");
+        b.add("                try (java.io.InputStream in = jf.getInputStream(e)) { return in.readAllBytes(); }");
+        b.add("            }");
+        b.add("        } catch (Throwable t) { return null; }");
+        b.add("    }");
+        // Jar first, and ONLY on an unusable codeSource (exploded dev dirs) fall back to the loader.
+        b.add("    private static byte[] readResource(String path) {");
+        b.add("        byte[] r = jarResource(path);");
+        b.add("        if (r != null) return r.length == 0 ? null : r;");
+        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + path)) {");
+        b.add("            return in == null ? null : in.readAllBytes();");
+        b.add("        } catch (Throwable t) { return null; }");
+        b.add("    }");
+        b.add("    private static byte[] manifestBytes() { return readResource(\"META-INF/MANIFEST.MF\"); }");
+        // E6c/E8: an agent that edits bytes at DEFINE time leaves the jar on disk pristine and every
+        // resource-based check passing — the only honest witness is the byte stream the JVM defines.
+        // With Instrumentation in hand (guardian used as -javaagent or loaded via agentmain), record
+        // sha256 of every tracked class the transformer sees; each cycle, move ourselves to the END
+        // of the chain (remove+add = last-registered) and retransform the tracked loaded classes, so
+        // a later-registered patcher's output becomes our input. Mismatch vs sealed digests => 1024.
+        // Without an agent INST stays null and this is fully inert (0) — zero risk, zero cost.
+        b.add("    public static void watch(java.lang.instrument.Instrumentation inst) {");
+        b.add("        if (inst == null || TF != null) return;");
+        b.add("        try {");
+        b.add("            java.util.Set<String> t = new java.util.HashSet<>();");
+        b.add("            t.add(INTERNAL);");
+        b.add("            String cov = manifestAttr(COVERAGE_ATTR);");
+        b.add("            if (cov != null) for (String e : cov.split(\",\")) {");
+        b.add("                int at = e.lastIndexOf('@');");
+        b.add("                if (at > 0) t.add(e.substring(0, at));");
+        b.add("            }");
+        b.add("            TRACK = t;");
+        b.add("            java.lang.instrument.ClassFileTransformer tf = new java.lang.instrument.ClassFileTransformer() {");
+        b.add("                public byte[] transform(java.lang.ClassLoader l, String name, Class<?> why,");
+        b.add("                        java.security.ProtectionDomain d, byte[] src) {");
+        b.add("                    try { if (name != null && src != null && TRACK.contains(name)) DEFINED.put(name, sha256(src)); }");
+        b.add("                    catch (Throwable ignored) { }");
+        b.add("                    return null;");
+        b.add("                }");
+        b.add("            };");
+        b.add("            inst.addTransformer(tf, true);");
+        b.add("            TF = tf;");
+        b.add("            INST = inst;");
+        b.add("        } catch (Throwable ignored) { }");
+        b.add("    }");
+        b.add("    public static int definedFlags() {");
+        b.add("        java.lang.instrument.Instrumentation inst = INST;");
+        b.add("        java.lang.instrument.ClassFileTransformer tf = TF;");
+        b.add("        if (inst == null || tf == null) return 0;");
+        b.add("        try { inst.removeTransformer(tf); inst.addTransformer(tf, true); } catch (Throwable ignored) { }");
+        b.add("        try {");
+        b.add("            java.util.Map<String, String> want = new java.util.HashMap<>();");
+        b.add("            String dig = manifestAttr(DIGEST_ATTR);");
+        b.add("            if (dig != null) want.put(INTERNAL, dig);");
+        b.add("            String cov = manifestAttr(COVERAGE_ATTR);");
+        b.add("            if (cov != null) for (String e : cov.split(\",\")) {");
+        b.add("                int at = e.lastIndexOf('@');");
+        b.add("                if (at > 0 && at < e.length() - 1) want.put(e.substring(0, at), e.substring(at + 1));");
+        b.add("            }");
+        b.add("            if (want.isEmpty()) return 0;");
+        b.add("            for (Class<?> c : inst.getAllLoadedClasses()) {");
+        b.add("                String n = c.getName().replace('.', '/');");
+        b.add("                if (!want.containsKey(n) || !inst.isModifiableClass(c)) continue;");
+        b.add("                try { inst.retransformClasses(c); } catch (Throwable ignored) { }");
+        b.add("            }");
+        b.add("            for (java.util.Map.Entry<String, String> e : want.entrySet()) {");
+        b.add("                String got = DEFINED.get(e.getKey());");
+        b.add("                if (got != null && !got.equalsIgnoreCase(e.getValue())) return 1024;");
+        b.add("            }");
+        b.add("            return 0;");
+        b.add("        } catch (Throwable t) { return 0; }");
+        b.add("    }");
+        // E6b (classpath-hijack variant): an armed guardian that was DEFINED from an exploded
+        // directory (a shadow dir placed before the jar) means the checks running are not the
+        // checks that were signed. Unsigned builds are inert. A jar codeSource always passes.
+        b.add("    private static int originFlags() {");
+        b.add("        if (PUBK.isEmpty()) return 0;");
+        b.add("        try {");
+        b.add("            java.security.CodeSource cs = " + cls + ".class.getProtectionDomain().getCodeSource();");
+        b.add("            if (cs == null || cs.getLocation() == null) return 0;");
+        b.add("            String p = cs.getLocation().toString();");
+        b.add("            try { p = java.net.URLDecoder.decode(p, \"UTF-8\"); } catch (Throwable ignored) { }");
+        b.add("            return p.endsWith(\".jar\") || p.startsWith(\"jar:\") ? 0 : 2048;");
+        b.add("        } catch (Throwable t) { return 0; }");
+        b.add("    }");
         b.add("    private " + Rename.simple(internal) + "() { }");
         b.add("    private static String sde() { return \"" + esc(cp(c.sdeBlock(internal))) + "\"; }");
-        b.add("    public static void premain(String args, java.lang.instrument.Instrumentation inst) { arm(); }");
-        b.add("    public static void agentmain(String args, java.lang.instrument.Instrumentation inst) { arm(); }");
+        b.add("    private static volatile java.lang.instrument.Instrumentation INST = null;");
+        b.add("    private static volatile java.lang.instrument.ClassFileTransformer TF = null;");
+        b.add("    private static volatile java.util.Set<String> TRACK = java.util.Collections.emptySet();");
+        b.add("    private static final java.util.Map<String, String> DEFINED = new java.util.concurrent.ConcurrentHashMap<>();");
+        b.add("    public static void premain(String args, java.lang.instrument.Instrumentation inst) { watch(inst); arm(); }");
+        b.add("    public static void agentmain(String args, java.lang.instrument.Instrumentation inst) { watch(inst); arm(); }");
         if (fabric) b.add("    public void onInitialize() { arm(); }");
         b.add("    public static void main(String[] args) throws Throwable {");
         b.add("        arm();");
@@ -242,11 +424,15 @@ public final class Guardian {
         // into the (signed) manifest at pack time. Any edit to this class breaks the match.
         b.add("            String exp = manifestAttr(DIGEST_ATTR);");
         b.add("            if (exp != null) { byte[] own = ownBytes(); if (own != null && !exp.equalsIgnoreCase(sha256(own))) f |= 16; }");
+        // P13.4b (B5 F1): the sigil check goes first — it authenticates exp/cov against the embedded
+        // PUBK, so a stripped or forged Coverage attr is a 512 event, not a quiet 128-disarm.
+        b.add("            String covS = manifestAttr(COVERAGE_ATTR);");
+        b.add("            f |= secFlags(PUBK, WM, exp, covS, manifestAttr(SECSIG_ATTR));");
         // P13.1: the self-digest only guards the guardian itself — an attacker who edits a REAL
         // class and re-writes the digest attribute forges "verified". Coverage digests fix that:
-        // the manifest seals sha256 of up to 16 sampled real classes; we hash 2 per cycle
-        // (staggered cursor) so the cost stays trivial. Whole-jar tamper => bit 128.
-        b.add("            f |= coverageCheck();");
+        // the manifest seals sha256 of up to 32 sampled real classes; first cycle sweeps all, then
+        // 4 per cycle (staggered cursor) so steady-state cost stays trivial. Tamper => bit 128.
+        b.add("            f |= coverageCheck(covS);");
         // P10.4: thread-scan anti-debug — catches DYNAMIC attach (a dumper attaching to the
         // running JVM) that the launch-arg scan misses. The Attach Listener thread appears on
         // first attach; JDWP/Frida spawn their own named threads.
@@ -258,7 +444,13 @@ public final class Guardian {
         // tool leaks into sun.java.command / java.class.path. Bit 64.
         b.add("            f |= toolFlags(System.getProperty(\"sun.java.command\", \"\") + \" \" + System.getProperty(\"java.class.path\", \"\"));");
         // P13.2: sealed build that lost its seal entry in transit => stripped post-signing.
-        b.add("            f |= sealFlags(SEAL, SEAL.isEmpty() || resourcePresent(SEAL));");
+        // P13.4b upgraded: presence alone was forgeable with a junk file at the seal path —
+        // sealCheck now authenticates the Ed25519 signature against the embedded PUBK (B5 F1).
+        b.add("            f |= sealCheck();");
+        // P13.4b (B5 F8 / C2 E6b): armed guardian defined outside a jar = shadowed load; plus the
+        // defined-bytes watcher (E6c/E8) — inert (0) unless an Instrumentation agent armed it.
+        b.add("            f |= originFlags();");
+        b.add("            f |= definedFlags();");
         b.add("        } catch (Throwable ignored) { }");
         b.add("        if (MAGIC != MAGIC_EXPECTED) f |= 4;");
         // one line per STATE CHANGE, not one per check: 240 checks x repeated identical
@@ -307,12 +499,24 @@ public final class Guardian {
         b.add("    }");
         // Pure, testable predicate: bit 8 iff the JVM was launched with an instrumentation
         // or debug agent. Public so the selftest can exercise it without attaching a real agent.
+        // C2 FP fix: -javaagent is now TOKEN-GATED. Benign APM/launcher agents (OpenTelemetry,
+        // jandex, MC launchers) set -javaagent routinely; flagging them was a false positive on
+        // every legit user. -agentlib/-agentpath/-Xrunjdwp/JMX-remote stay unconditional (a native
+        // or debug agent has no benign mod-runtime use), a plain -javaagent only trips when its
+        // spec names a dumper/patcher. Byte-editing by a benign-named agent is caught instead by
+        // definedFlags() (bit 1024), which reads the actual bytes the JVM defines.
         b.add("    public static int instrumentFlags(java.util.List<String> args) {");
         b.add("        if (args == null) return 0;");
         b.add("        for (String a : args) {");
         b.add("            if (a == null) continue;");
-        b.add("            if (a.startsWith(\"-javaagent\") || a.startsWith(\"-agentlib\")");
-        b.add("                    || a.startsWith(\"-agentpath\") || a.startsWith(\"-Xrunjdwp\")) return 8;");
+        b.add("            String s = a.trim();");
+        b.add("            if (s.startsWith(\"-agentlib\") || s.startsWith(\"-agentpath\") || s.startsWith(\"-Xrunjdwp\")) return 8;");
+        b.add("            if (s.startsWith(\"-Dcom.sun.management.jmxremote\")) return 8;");
+        b.add("            if (s.startsWith(\"-javaagent\")) {");
+        b.add("                String low = s.toLowerCase(java.util.Locale.ROOT);");
+        b.add("                String[] toks = { \"frida\", \"recaf\", \"jdwp\", \"dump\", \"jdb\", \"hotswap\", \"class-agent\" };");
+        b.add("                for (String t : toks) if (low.contains(t)) return 8;");
+        b.add("            }");
         b.add("        }");
         b.add("        return 0;");
         b.add("    }");
@@ -337,8 +541,24 @@ public final class Guardian {
         b.add("        String[] tools = { \"cfr\", \"procyon\", \"fernflower\", \"vineflower\", \"quiltflower\", \"jadx\",");
         b.add("            \"recaf\", \"bytecode-viewer\", \"bytecodeviewer\", \"jd-gui\", \"jd-cli\", \"jdcore\", \"java-decompiler\",");
         b.add("            \"krakatau\", \"enigma\", \"ferad\", \"class-dumper\", \"jaruploader\", \"decompiler\", \"dex2jar\" };");
-        b.add("        for (String t : tools) if (l.contains(t)) return 64;");
+        b.add("        for (String t : tools) if (wordHit(l, t)) return 64;");
         b.add("        return 0;");
+        b.add("    }");
+        // C2 FP fix: substring matching flagged \"Enigmatica9\" (\"enigma\" is inside it). Short tokens
+        // (cfr, jadx) must also start a path segment: \"cfr\" inside \"classes-for-reverse\" is not a hit.
+        b.add("    private static boolean wordHit(String l, String t) {");
+        b.add("        int i = 0;");
+        b.add("        while ((i = l.indexOf(t, i)) >= 0) {");
+        b.add("            char before = i == 0 ? 0 : l.charAt(i - 1);");
+        b.add("            int e = i + t.length();");
+        b.add("            char after = e >= l.length() ? 0 : l.charAt(e);");
+        b.add("            boolean lb = !java.lang.Character.isLetterOrDigit(before);");
+        b.add("            boolean rb = !java.lang.Character.isLetterOrDigit(after);");
+        b.add("            if (t.length() <= 4) lb = before == 0 || before == '/' || before == '\\\\' || before == ' ' || before == '=' ;");
+        b.add("            if (lb && rb) return true;");
+        b.add("            i = e;");
+        b.add("        }");
+        b.add("        return false;");
         b.add("    }");
         // Pure, testable: beacon GET target for a flags value; null unless the configured URL is
         // a usable http(s) endpoint (never fires at file:// or junk).
@@ -361,10 +581,11 @@ public final class Guardian {
         b.add("            return rc;");
         b.add("        } catch (Throwable t) { return -1; }");
         b.add("    }");
-        b.add("    private static String manifestAttr(String name) {");
-        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/META-INF/MANIFEST.MF\")) {");
-        b.add("            if (in == null) return null;");
-        b.add("            return new java.util.jar.Manifest(in).getMainAttributes().getValue(name);");
+        b.add("    public static String manifestAttr(String name) {");
+        b.add("        byte[] m = manifestBytes();");
+        b.add("        if (m == null) return null;");
+        b.add("        try {");
+        b.add("            return new java.util.jar.Manifest(new java.io.ByteArrayInputStream(m)).getMainAttributes().getValue(name);");
         b.add("        } catch (Throwable t) { return null; }");
         b.add("    }");
         // Pure, testable: 128 iff any `internal@sha256hex` entry of the sealed coverage spec has
@@ -381,19 +602,22 @@ public final class Guardian {
         b.add("    }");
         b.add("    private static String[] covEntries;");
         b.add("    private static int covCursor = 0;");
-        b.add("    private static int coverageCheck() {");
+        b.add("    private static boolean covSwept = false;");
+        // C2 fix: with 16 entries and 2/cycle at 45s, a swapped class sat undetected for ~3h and a
+        // slow edit-to-restart cycle beat the sampler. First doCheck now sweeps the WHOLE sealed set
+        // (cost: N cheap jar-entry hashes, once per process), then 4/cycle staggered after.
+        b.add("    private static int coverageCheck(String cov) {");
         b.add("        try {");
-        b.add("            if (covEntries == null) {");
-        b.add("                String s = manifestAttr(COVERAGE_ATTR);");
-        b.add("                covEntries = (s == null || s.isEmpty()) ? new String[0] : s.split(\",\");");
-        b.add("            }");
+        b.add("            if (covEntries == null) covEntries = (cov == null || cov.isEmpty()) ? new String[0] : cov.split(\",\");");
         b.add("            if (covEntries.length == 0) return 0;");
+        b.add("            int n = covSwept ? Math.min(4, covEntries.length) : covEntries.length;");
+        b.add("            covSwept = true;");
         b.add("            StringBuilder sub = new StringBuilder();");
-        b.add("            for (int k = 0; k < 2 && k < covEntries.length; k++) {");
+        b.add("            for (int k = 0; k < n; k++) {");
         b.add("                if (sub.length() > 0) sub.append(',');");
         b.add("                sub.append(covEntries[(covCursor + k) % covEntries.length]);");
         b.add("            }");
-        b.add("            covCursor = (covCursor + 2) % covEntries.length;");
+        b.add("            covCursor = (covCursor + n) % covEntries.length;");
         b.add("            java.util.Map<String, String> obs = new java.util.HashMap<>();");
         b.add("            for (String e : sub.toString().split(\",\")) {");
         b.add("                int at = e.lastIndexOf('@');");
@@ -405,17 +629,7 @@ public final class Guardian {
         b.add("            return coverageFlags(sub.toString(), obs);");
         b.add("        } catch (Throwable t) { return 0; }");
         b.add("    }");
-        b.add("    private static byte[] resourceBytes(String internal) {");
-        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + internal + \".class\")) {");
-        b.add("            return in == null ? null : in.readAllBytes();");
-        b.add("        } catch (Throwable t) { return null; }");
-        b.add("    }");
-        b.add("    private static boolean resourcePresent(String path) {");
-        // transport failure is not tampering: only a confident absence sets the flag.
-        b.add("        try (java.io.InputStream in = " + cls + ".class.getResourceAsStream(\"/\" + path)) {");
-        b.add("            return in != null;");
-        b.add("        } catch (Throwable t) { return true; }");
-        b.add("    }");
+        b.add("    private static byte[] resourceBytes(String internal) { return readResource(internal + \".class\"); }");
         b.add("    private static byte[] ownBytes() { return resourceBytes(INTERNAL); }");
         b.add("    private static String sha256(byte[] b) {");
         b.add("        try {");

@@ -48,6 +48,33 @@ public final class Sign {
         return pk;
     }
 
+    /**
+     * P13.4b (B5 F1): SPKI DER of the build's signing public key. The guardian embeds its base64
+     * as PUBK, so at runtime it can (a) anchor the seal's pub= field and (b) check the manifest
+     * secsig attribute WITHOUT trusting any key material found inside the jar itself.
+     */
+    public static byte[] publicSpki(Cfg cfg) throws Exception {
+        PrivateKey pk = loadPrivatePem(cfg.signingKey);
+        byte[] seed = ((EdECPrivateKey) pk).getBytes()
+                .orElseThrow(() -> new IllegalArgumentException("signing-key: JDK did not expose the Ed25519 seed"));
+        return Ed25519.spki(Ed25519.derivePublic(seed));
+    }
+
+    /** Canonical payload of the guardian sec-sig attribute (null attrs count as empty string). */
+    public static String secPayload(String wmHex, String digestAttr, String coverageAttr) {
+        return "secbind1|" + wmHex + "|dig=" + (digestAttr == null ? "" : digestAttr)
+                + "|cov=" + (coverageAttr == null ? "" : coverageAttr);
+    }
+
+    /** Ed25519 over the UTF-8 bytes of {@code text}, base64. */
+    public static String signText(Path keyPem, String text) throws Exception {
+        PrivateKey pk = loadPrivatePem(keyPem);
+        Signature sig = Signature.getInstance("Ed25519");
+        sig.initSign(pk);
+        sig.update(text.getBytes(StandardCharsets.UTF_8));
+        return Base64.getEncoder().encodeToString(sig.sign());
+    }
+
     /** Entry content: line-oriented k=v text (STORED, so it is visible to `strings` too). */
     public static byte[] sigEntryBytes(byte[] manifestBytes, String entriesHex, Cfg cfg) throws Exception {
         PrivateKey pk = loadPrivatePem(cfg.signingKey);
@@ -60,7 +87,7 @@ public final class Sign {
         // P13.3 (red-team B run 4): the seal covered ONLY MANIFEST.MF — every entry of the jar
         // could be edited or replaced while the seal stayed VALID. The signature now covers the
         // full-jar content digest too, so `verify` is a whole-artifact integrity check.
-        if (entriesHex != null) sig.update(("antai-entries:" + entriesHex).getBytes(StandardCharsets.US_ASCII));
+        if (entriesHex != null) sig.update(("entbind1:" + entriesHex).getBytes(StandardCharsets.US_ASCII));
         byte[] s = sig.sign();
         Base64.Encoder b64 = Base64.getEncoder();
         String who = cfg.recipient != null ? cfg.recipient : cfg.owner;
@@ -391,7 +418,7 @@ public final class Sign {
         Signature sig = Signature.getInstance("Ed25519");
         sig.initVerify(pub);
         sig.update(mf.data);
-        if (payloadEnts != null) sig.update(("antai-entries:" + payloadEnts).getBytes(StandardCharsets.US_ASCII));
+        if (payloadEnts != null) sig.update(("entbind1:" + payloadEnts).getBytes(StandardCharsets.US_ASCII));
         if (!sig.verify(Base64.getDecoder().decode(f.get("sig")))) {
             System.out.println("verify: FAIL — signature does not check out for the embedded public key (forged entry?)");
             return 2;

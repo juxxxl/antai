@@ -376,7 +376,7 @@ public final class Pack {
             // spin when the payload has fewer candidate classes than the sample target.
             List<String> covPool = new ArrayList<>(covCandidates);
             List<String> picked = new ArrayList<>();
-            int want = Math.min(16, covPool.size());
+            int want = Math.min(32, covPool.size());
             while (picked.size() < want) picked.add(covPool.remove(rnd.nextInt(covPool.size())));
             java.util.Collections.sort(picked);          // attribute order independent of draw order
             StringBuilder cov = new StringBuilder();
@@ -387,6 +387,20 @@ public final class Pack {
             if (cov.length() > 0) {
                 a.putValue(H + "Guardian-Coverage", cov.toString());
                 st.coverageEntries = (int) cov.toString().chars().filter(c -> c == '@').count();
+            }
+            // P13.4b (B5 F1): sigil attribute. The guardian embeds the signing PUBLIC key, so this
+            // Ed25519 binding of (watermark, Guardian-Digest, Guardian-Coverage) turns attribute
+            // deletion/forgery into a fail-CLOSED 512 event instead of a silent disarm. Signed by
+            // the same --signing-key as the seal; unsigned builds never write it (guardian inert).
+            if (cfg.signingKey != null) {
+                try {
+                    String payload = Sign.secPayload(wm.hex(), guardianDigest,
+                            cov.length() > 0 ? cov.toString() : null);
+                    a.putValue(H + "Guardian-Secsig", Sign.signText(cfg.signingKey, payload));
+                } catch (Exception e) {
+                    Log.warn("guardian sec-sig skipped: " + e.getMessage()
+                            + "  (armed builds will fail closed on the missing sigil)");
+                }
             }
         }
         if (cfg.directives.equals("full")) {
