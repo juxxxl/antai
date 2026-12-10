@@ -430,6 +430,15 @@ public final class SelfTest {
             int nullTBit = (int) tfM.invoke(null, (Object) null);
             check(attachBit == 32 && jdwpTBit == 32 && fridaBit == 32 && cleanTBit == 0 && nullTBit == 0,
                     "guardian thread-scan flags Attach Listener / JDWP / Frida threads (bit 32), ignores normal threads (P10.4)");
+            var tlM = g.getMethod("toolFlags", String.class);
+            int recafBit = (int) tlM.invoke(null, "net.grinder.recaf.Recaf /opt/recaf-1.06.jar");
+            int cfrBit = (int) tlM.invoke(null, "java -jar cfr-0.152.jar mod.jar");
+            int bvBit = (int) tlM.invoke(null, "com/keyword/bytecode-viewer/BytecodeViewer.jar");
+            int vineBit = (int) tlM.invoke(null, "org.vineflower.Vineflower /libs/vineflower-1.11.jar target.jar");
+            int cleanLBit = (int) tlM.invoke(null, "net.fabricmc.loader.impl.launch.knot.KnotClient /libs/fabric-loader.jar");
+            int nullLBit = (int) tlM.invoke(null, (Object) null);
+            check(recafBit == 64 && cfrBit == 64 && bvBit == 64 && vineBit == 64 && cleanLBit == 0 && nullLBit == 0,
+                    "guardian flags RE-harness launch command/classpath (cfr/vineflower/recaf/bytecode-viewer, bit 64), ignores a normal game launch (P12.1)");
             // P9.3: runtime-integrity digest sealed into the (signed) manifest matches the guardian
             // class bytes, and any edit to the class breaks the match (tamper-evident self-checksum).
             try (JarFile jf = new JarFile(hardened.toFile())) {

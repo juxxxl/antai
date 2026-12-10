@@ -24,8 +24,10 @@ import java.util.stream.Stream;
  * system Java compiler; without a compiler (bare JRE) the stage degrades gracefully.
  *
  * Guardian (fail-safe, never crashes the host): periodic probes for RE tooling classes,
- * agent/LLM environment variables, and JVM instrumentation/debug-agent launch flags
- * (-javaagent/-agentlib/-agentpath/-Xrunjdwp, bit 8 — the runtime-dumper crack path);
+ * agent/LLM environment variables, JVM instrumentation/debug-agent launch flags
+ * (-javaagent/-agentlib/-agentpath/-Xrunjdwp, bit 8 — the runtime-dumper crack path),
+ * dynamic-attach/JDWP/Frida thread names (bit 32), and RE-harness launch command/classpath
+ * leakage (decompiler/RE-suite JVMs that load this jar in-process, bit 64);
  * MAGIC patch-canary (non-inlined field); always logs an
  * innocuous-looking "[AntaiLicenser] ... verified" line carrying the build watermark, so cracked
  * copies spam "license verified" telemetry (misleading and attributable); annoy mode adds
@@ -226,6 +228,10 @@ public final class Guardian {
         b.add("            java.util.Set<String> tn = new java.util.HashSet<>();");
         b.add("            for (Thread t : Thread.getAllStackTraces().keySet()) tn.add(t.getName());");
         b.add("            f |= threadFlags(tn);");
+        // P12.1: RE-harness detection — if THIS JVM was itself started by/inside an analysis
+        // tool (decompilers and RE suites load the target jar into their own process), the
+        // tool leaks into sun.java.command / java.class.path. Bit 64.
+        b.add("            f |= toolFlags(System.getProperty(\"sun.java.command\", \"\") + \" \" + System.getProperty(\"java.class.path\", \"\"));");
         b.add("        } catch (Throwable ignored) { }");
         b.add("        if (MAGIC != MAGIC_EXPECTED) f |= 4;");
         // one line per STATE CHANGE, not one per check: 240 checks x repeated identical
@@ -281,6 +287,18 @@ public final class Guardian {
         b.add("            if (l.contains(\"attach listener\") || l.contains(\"jdwp\") || l.contains(\"frida\")");
         b.add("                    || l.contains(\"gum-js-loop\") || l.contains(\"pool-frida\") || l.contains(\"linjector\")) return 32;");
         b.add("        }");
+        b.add("        return 0;");
+        b.add("    }");
+        // Pure, testable: bit 64 iff the launch command/classpath names a Java RE harness —
+        // the decompilers and RE suites an analyst would load this jar into. Names are chosen
+        // to not collide with anything a normal game/mod launch could produce.
+        b.add("    public static int toolFlags(String cmdline) {");
+        b.add("        if (cmdline == null) return 0;");
+        b.add("        String l = cmdline.toLowerCase(java.util.Locale.ROOT);");
+        b.add("        String[] tools = { \"cfr\", \"procyon\", \"fernflower\", \"vineflower\", \"quiltflower\", \"jadx\",");
+        b.add("            \"recaf\", \"bytecode-viewer\", \"bytecodeviewer\", \"jd-gui\", \"jd-cli\", \"jdcore\", \"java-decompiler\",");
+        b.add("            \"krakatau\", \"enigma\", \"ferad\", \"class-dumper\", \"jaruploader\", \"decompiler\", \"dex2jar\" };");
+        b.add("        for (String t : tools) if (l.contains(t)) return 64;");
         b.add("        return 0;");
         b.add("    }");
         b.add("    private static String manifestDigest() {");
