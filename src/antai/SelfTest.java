@@ -393,6 +393,36 @@ public final class SelfTest {
         check(sawIface && sawImpl && sawMisSig,
                 "fake marker interfaces implemented by dead classes + misleading generic signature on opaque method (P10.3)");
 
+        // P12.2: JVM-inert, decompiler-hostile attributes on dead classes (phantom nesting,
+        // ghost LocalVariableTable, scrambled LineNumberTable) — valid enough to load, lying enough to mislead.
+        boolean sawPhantomNesting = false, sawGhostLocal = false, sawScrambledLines = false;
+        int deadScanned = 0;
+        try (JarFile jf = new JarFile(hardened.toFile())) {
+            var en = jf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry ze = en.nextElement();
+                if (ze == null || !ze.getName().endsWith(".class")) continue;
+                ClassNode cn3 = new ClassNode();
+                try { new ClassReader(jf.getInputStream(ze).readAllBytes()).accept(cn3, 0); }
+                catch (Exception ex) { continue; }
+                boolean isDead = cn3.fields != null && cn3.fields.stream().anyMatch(f -> f.name.startsWith("TOKEN_TABLE_"));
+                if (!isDead) continue;
+                deadScanned++;
+                if (cn3.outerClass != null && cn3.outerClass.startsWith("net/modkit/")
+                        && cn3.innerClasses != null && !cn3.innerClasses.isEmpty()
+                        && cn3.signature != null && cn3.signature.startsWith("<T:"))
+                    sawPhantomNesting = true;
+                for (var mm : cn3.methods) {
+                    if (mm.localVariables != null && !mm.localVariables.isEmpty()) sawGhostLocal = true;
+                    if (mm.instructions != null)
+                        for (var ins = mm.instructions.getFirst(); ins != null; ins = ins.getNext())
+                            if (ins instanceof org.objectweb.asm.tree.LineNumberNode ln && ln.line > 1000) sawScrambledLines = true;
+                }
+            }
+        }
+        check(deadScanned > 0 && sawPhantomNesting && sawGhostLocal && sawScrambledLines,
+                "dead classes carry phantom nesting + ghost locals + scrambled line tables (JVM-inert, decompiler-hostile, P12.2)");
+
         // ---- 4. guardian runs ----
         if (st.guardianClass != null) {
             Class<?> g = Class.forName(st.guardianClass, true, loader);

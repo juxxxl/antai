@@ -73,6 +73,20 @@ public final class Flood {
             "new File(\"/var/data/\" + req.getParameter(\"file\")); // sink: path traversal",
             "Cipher.getInstance(\"DES/ECB/NoPadding\"); // weak cipher",
             "MessageDigest.getInstance(\"MD5\"); // weak hash"};
+    /** P12.2 (research: the java-decompiler-crash corpus; the InnerClasses/LineNumberTable/
+     *  LocalVariableAttribute family is what breaks real decompilers hardest — the JVM never
+     *  verifies these attributes, so every byte of them is inert at runtime but rewrites what
+     *  CFR/Vineflower/Procyon believe the source looked like). Phantom host classes, kept
+     *  product-neutral and plausible. */
+    static final String[] PHANTOM_HOSTS = {
+            "net/modkit/render/RenderBridge", "net/modkit/network/PacketDispatcher",
+            "net/modkit/config/ConfigStore", "net/modkit/ui/ScreenHost", "net/modkit/util/TickLoop"};
+    static final String[] PHANTOM_MEMBERS = {"Holder", "Callback", "Builder", "Entry", "Handler", "Access"};
+    static final String[] PHANTOM_LOCALS = {"this$0", "val", "ctx", "cache", "observer", "ref", "state", "arg$1"};
+    static final String[] PHANTOM_DESCS = {
+            "Ljava/lang/String;", "Lnet/minecraft/class_233;", "Lcom/google/gson/JsonObject;", "[B",
+            "Ljava/util/concurrent/ConcurrentHashMap;", "Lio/netty/channel/ChannelHandlerContext;",
+            "Lnet/minecraft/class_310;", "Ljava/util/List;"};
 
     /** Generate the dead-class set and return ready entries. */
     public static List<JarIO.Entry> deadClasses(List<ClassNode> existing, Cfg cfg, Corpus c, Random rnd,
@@ -274,6 +288,49 @@ public final class Flood {
         mn.maxLocals = 0;
         node.methods.add(mn);
         st.deadMethods++;
+
+        // P12.2: valid-but-misleading attributes (phantom nesting, scrambled lines, ghost locals).
+        poisonDecompiler(node, rnd);
+    }
+
+    /**
+     * Attach JVM-inert, decompiler-hostile attributes to a synthesized dead class:
+     *  - phantom nesting: the class claims to be a static member of a host class that is not
+     *    shipped (outerClass resolves lazily and only via reflection, so it never loads;
+     *    decompilers restructure the output as a nested class and lose the real name);
+     *  - a class Signature declaring a generic contract that does not exist;
+     *  - per method: a descending/scrambled LineNumberTable and a phantom LocalVariableTable
+     *    entry naming locals that were never allocated.
+     * None of these is verified by the JVM (-Xverify:all unaffected); they exist to make the
+     *    decompiled "source" of these classes lie about structure, order, and types.
+     */
+    static void poisonDecompiler(ClassNode node, Random rnd) {
+        String host = PHANTOM_HOSTS[rnd.nextInt(PHANTOM_HOSTS.length)];
+        String member = PHANTOM_MEMBERS[rnd.nextInt(PHANTOM_MEMBERS.length)];
+        node.outerClass = host;
+        if (rnd.nextBoolean()) { node.outerMethod = "lambda$init$0"; node.outerMethodDesc = "()V"; }
+        node.innerClasses.add(new org.objectweb.asm.tree.InnerClassNode(node.name, host,
+                host.substring(host.lastIndexOf('/') + 1) + "$" + member,
+                Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC));
+        node.signature = "<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/Comparable<TT;>;";
+        for (MethodNode m : node.methods) {
+            if (m.instructions.size() == 0 || rnd.nextInt(100) >= 55) continue;
+            org.objectweb.asm.tree.LabelNode a = new org.objectweb.asm.tree.LabelNode();
+            org.objectweb.asm.tree.LabelNode b = new org.objectweb.asm.tree.LabelNode();
+            var first = m.instructions.getFirst();
+            m.instructions.insert(first, a);
+            m.instructions.insert(first, new org.objectweb.asm.tree.LineNumberNode(rnd.nextInt(900) * 7 + 11, a));
+            // The second entry rides the LAST instruction, not past it: an LNT pc == code_length
+            // is what HotSpot's verifier calls "Invalid pc in LineNumberTable". Its line number is
+            // LOWER than the first entry's — legal (only pc order is enforced) and actively
+            // scrambles line-driven statement reordering in decompilers.
+            var last = m.instructions.getLast();
+            m.instructions.insertBefore(last, b);
+            m.instructions.insertBefore(last, new org.objectweb.asm.tree.LineNumberNode(rnd.nextInt(40) + 1, b));
+            m.localVariables.add(new org.objectweb.asm.tree.LocalVariableNode(
+                    PHANTOM_LOCALS[rnd.nextInt(PHANTOM_LOCALS.length)],
+                    PHANTOM_DESCS[rnd.nextInt(PHANTOM_DESCS.length)], null, a, b, rnd.nextInt(4)));
+        }
     }
 
     /** Small amount of legalese padding per real class (bounded so normal mods don't explode). */
